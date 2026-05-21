@@ -1,0 +1,10 @@
+[Unit]
+Description=heap-sweeper scheduled scan timer
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=__INTERVAL_DAYS__d
+Persistent=true
+
+[Install]
+WantedBy=timers.target

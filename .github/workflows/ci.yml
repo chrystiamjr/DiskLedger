@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Run shellcheck
+        run: |
+          shellcheck -x bin/heap-sweeper lib/*.sh install.sh uninstall.sh
+
+  bats:
+    name: bats (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Install bats (macOS)
+        if: runner.os == 'macOS'
+        run: brew install bats-core
+
+      - name: Run bats
+        run: bats tests/
+
+  integration-smoke:
+    name: integration smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x bin/heap-sweeper install.sh uninstall.sh
+
+      - name: Create fixtures
+        run: |
+          mkdir -p /tmp/heap-sweeper-test
+          dd if=/dev/zero of=/tmp/heap-sweeper-test/java_error_in_phpstorm.hprof bs=1048576 count=12 status=none
+          dd if=/dev/zero of=/tmp/heap-sweeper-test/heapdump_eclipse.hprof bs=1048576 count=15 status=none
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            touch -t $(date -v-30d +%Y%m%d%H%M) /tmp/heap-sweeper-test/java_error_in_phpstorm.hprof
+            touch -t $(date -v-15d +%Y%m%d%H%M) /tmp/heap-sweeper-test/heapdump_eclipse.hprof
+          else
+            touch -d "30 days ago" /tmp/heap-sweeper-test/java_error_in_phpstorm.hprof
+            touch -d "15 days ago" /tmp/heap-sweeper-test/heapdump_eclipse.hprof
+          fi
+
+      - name: Scan-only mode
+        env:
+          HEAP_SWEEPER_SCAN_PATHS: /tmp/heap-sweeper-test
+        run: |
+          OUT=$(./bin/heap-sweeper --scan-only)
+          echo "$OUT"
+          echo "$OUT" | grep -q "java_error_in_phpstorm.hprof"
+          echo "$OUT" | grep -q "PhpStorm"
+          echo "$OUT" | grep -q "heapdump_eclipse.hprof"
+          echo "$OUT" | grep -q "Eclipse"
+
+      - name: Headless delete
+        env:
+          HEAP_SWEEPER_SCAN_PATHS: /tmp/heap-sweeper-test
+        run: |
+          ./bin/heap-sweeper --delete-older-than 20
+          # phpstorm dump (30d) should be gone, eclipse (15d) should remain
+          [ ! -f /tmp/heap-sweeper-test/java_error_in_phpstorm.hprof ]
+          [ -f /tmp/heap-sweeper-test/heapdump_eclipse.hprof ]

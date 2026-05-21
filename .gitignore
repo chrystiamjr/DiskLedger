@@ -1,0 +1,18 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*~
+
+# Test artifacts
+tests/tmp/
+/tmp/heap-sweeper-test/
+*.hprof
+
+# Local state
+*.log
+.bats-tmp/
