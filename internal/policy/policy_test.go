@@ -247,6 +247,34 @@ func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
 			wantMode:      ModeReadOnly,
 			wantGuidedCmd: "",
 		},
+		{
+			name:          "symlink in Downloads",
+			path:          home + "/Downloads/link",
+			kind:          "symlink",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "symlink at guided path gets no guided command",
+			path:          home + "/Library/Containers/com.docker.docker",
+			kind:          "symlink",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "unknown kind fails closed",
+			path:          home + "/Downloads/installer.dmg",
+			kind:          "socket",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "empty kind fails closed",
+			path:          home + "/Downloads/installer.dmg",
+			kind:          "",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
 	}
 
 	for _, tc := range tests {

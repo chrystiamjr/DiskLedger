@@ -59,6 +59,13 @@ func Evaluate(path, kind, homeDir string) Decision {
 		return *deny
 	}
 
+	if kind == "symlink" {
+		return denyReadOnly("symlinks are not eligible for quarantine")
+	}
+	if kind != "file" && kind != "directory" {
+		return denyReadOnly(fmt.Sprintf("unsupported entry kind %q is not eligible for quarantine", kind))
+	}
+
 	if cleanPath == "/" {
 		return denyReadOnly("filesystem root cannot be modified")
 	}
@@ -119,14 +126,18 @@ func Evaluate(path, kind, homeDir string) Decision {
 	}
 
 	// Top-level user roots cannot be quarantined as whole directories.
-	if kind != "file" && cleanHome != "" && isProtectedTopLevelRoot(cleanPath, cleanHome) {
+	if kind == "directory" && cleanHome != "" && isProtectedTopLevelRoot(cleanPath, cleanHome) {
 		return denyReadOnly("top-level root directory cannot be quarantined as a whole; drill down to select specific items")
 	}
 
-	if kind == "file" {
+	switch kind {
+	case "file":
 		return allowQuarantine("eligible individual file")
+	case "directory":
+		return allowQuarantine("eligible cache or artifact directory")
+	default:
+		return denyReadOnly(fmt.Sprintf("unsupported entry kind %q is not eligible for quarantine", kind))
 	}
-	return allowQuarantine("eligible cache or artifact directory")
 }
 
 // EvaluateForStage performs filesystem-verified safety checks before moving any
