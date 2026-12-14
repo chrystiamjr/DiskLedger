@@ -1,8 +1,0 @@
-[Unit]
-Description=heap-sweeper scheduled scan
-
-[Service]
-Type=oneshot
-ExecStart=__BIN__ --scheduled-scan
-StandardOutput=append:__LOG__
-StandardError=append:__LOG__

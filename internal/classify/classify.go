@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Category identifies a storage area classification matching lib/diagnose.sh.
+// Category identifies a storage area classification for macOS disk diagnostics.
 type Category string
 
 const (
@@ -59,7 +59,7 @@ var systemPrefixes = []string{
 	"/dev",
 }
 
-// Path classifies a filesystem path using the precedence order in lib/diagnose.sh.
+// Path classifies a filesystem path by safety sensitivity and storage category precedence.
 func Path(path, homeDir string) Result {
 	cleanPath := filepath.Clean(path)
 	cleanHome := ""

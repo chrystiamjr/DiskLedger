@@ -8,11 +8,16 @@ Thumbs.db
 *.swp
 *~
 
-# Test artifacts
-tests/tmp/
-/tmp/heap-sweeper-test/
-*.hprof
+# Wails / Go build outputs
+build/bin/
 
-# Local state
+# Frontend dependencies & compiled bundle
+# Keep frontend/dist/index.html placeholder tracked so `go test ./...` works on a fresh clone.
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/index.html
+
+# Local state & fixtures
+*.hprof
 *.log
-.bats-tmp/
+.superpowers/

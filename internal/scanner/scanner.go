@@ -50,7 +50,7 @@ type dirMeasureResult struct {
 	missing        bool
 }
 
-// DefaultMacRoots returns the preset macOS storage areas matching lib/diagnose.sh
+// DefaultMacRoots returns the preset macOS developer storage areas
 // that exist on disk as non-symlink directories (or are TCC-protected).
 func DefaultMacRoots(homeDir string) []string {
 	if strings.TrimSpace(homeDir) == "" {
