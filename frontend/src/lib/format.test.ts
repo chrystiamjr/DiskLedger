@@ -8,7 +8,11 @@ import {
   formatQuarantineError,
   formatVolumeUsedPercent,
   formatAgeDays,
-  formatElapsed
+  formatElapsed,
+  pathsOverlap,
+  hasOverlappingPaths,
+  toggleNonOverlappingPath,
+  pruneOverlappingPaths
 } from "./format";
 import type { Observation } from "./types";
 
@@ -188,5 +192,79 @@ describe("formatAgeDays and formatElapsed", () => {
     expect(formatAgeDays(Math.floor(now / 1000) - 86400 * 19, now)).toBe("há 19 dias");
     expect(formatElapsed(450)).toBe("450 ms");
     expect(formatElapsed(2350)).toBe("2,4 s");
+  });
+});
+
+describe("path overlap helpers", () => {
+  it("detects identical and ancestor/descendant overlaps without matching sibling prefixes", () => {
+    expect(pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches")).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches/modules-2/big.jar")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches/modules-2/big.jar", "/Users/alice/.gradle/caches")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches/", "/Users/alice/.gradle/caches/a.bin")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches-old")
+    ).toBe(false);
+    expect(pathsOverlap("/Users/alice/.npm", "/Users/alice/.gradle")).toBe(false);
+  });
+
+  it("reports whether a collection contains overlapping paths", () => {
+    expect(hasOverlappingPaths(["/a/b", "/a/c"])).toBe(false);
+    expect(hasOverlappingPaths(["/a/b", "/a/b/c.bin"])).toBe(true);
+  });
+
+  it("deselects checked descendants when selecting a parent and vice versa", () => {
+    const start = new Set([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.gradle/caches/modules-2/b.jar",
+      "/Users/alice/.npm/_cacache"
+    ]);
+
+    const selectParent = toggleNonOverlappingPath(start, "/Users/alice/.gradle/caches", true);
+    expect([...selectParent.next].sort()).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache"
+    ]);
+    expect(selectParent.deselected.sort()).toEqual([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.gradle/caches/modules-2/b.jar"
+    ]);
+
+    const selectChild = toggleNonOverlappingPath(
+      selectParent.next,
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      true
+    );
+    expect([...selectChild.next].sort()).toEqual([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.npm/_cacache"
+    ]);
+    expect(selectChild.deselected).toEqual(["/Users/alice/.gradle/caches"]);
+
+    const uncheck = toggleNonOverlappingPath(
+      selectChild.next,
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      false
+    );
+    expect([...uncheck.next]).toEqual(["/Users/alice/.npm/_cacache"]);
+    expect(uncheck.deselected).toEqual([]);
+  });
+
+  it("prunes overlapping paths keeping top-level ancestors", () => {
+    const pruned = pruneOverlappingPaths([
+      "/Users/alice/.gradle/caches/modules-2/big.jar",
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache",
+      "/Users/alice/.gradle/caches/transforms-4/file.dex"
+    ]);
+    expect(pruned.sort()).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache"
+    ]);
   });
 });

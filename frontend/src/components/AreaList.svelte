@@ -4,6 +4,7 @@
     formatBinaryBytes,
     formatElapsed,
     formatStatusShort,
+    pruneOverlappingPaths,
     shortenHomePath,
     splitObservations
   } from "../lib/format";
@@ -72,10 +73,12 @@
   });
 
   let checkedSummary = $derived.by(() => {
+    const eligibleChecked = measured.filter((item) => item.eligible && checkedPaths.has(item.path));
+    const nonOverlapping = new Set(pruneOverlappingPaths(eligibleChecked.map((item) => item.path)));
     let count = 0;
     let bytes = 0;
-    for (const item of measured) {
-      if (item.eligible && checkedPaths.has(item.path)) {
+    for (const item of eligibleChecked) {
+      if (nonOverlapping.has(item.path)) {
         count++;
         bytes += item.allocatedBytes ?? 0;
       }
@@ -129,6 +132,9 @@
   }
 
   function handleRowKeydown(event: KeyboardEvent, obs: Observation) {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       onSelect(obs);

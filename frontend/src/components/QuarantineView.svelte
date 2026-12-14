@@ -147,7 +147,11 @@
       aria-labelledby="purge-modal-title"
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        if (e.key === "Escape" && !purging) {
+          purgeModalOpen = false;
+        }
+      }}
     >
       <h3 id="purge-modal-title">Liberar espaço real definitivamente?</h3>
       <p>
