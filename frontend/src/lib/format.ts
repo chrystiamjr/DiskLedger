@@ -1,0 +1,268 @@
+import type { Observation, ObservationStatus } from "./types";
+
+const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] as const;
+
+export function formatBinaryBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) {
+    return "—";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < BINARY_UNITS.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  return `${value.toFixed(1).replace(".", ",")} ${BINARY_UNITS[unitIndex]}`;
+}
+
+export function shortenHomePath(path: string, homeDir?: string): string {
+  if (!path || !homeDir) {
+    return path;
+  }
+  const cleanHome = homeDir.length > 1 ? homeDir.replace(/\/+$/, "") : homeDir;
+  if (!cleanHome || cleanHome === "/") {
+    return path;
+  }
+  if (path === cleanHome) {
+    return "~";
+  }
+  if (path.startsWith(`${cleanHome}/`)) {
+    return `~${path.slice(cleanHome.length)}`;
+  }
+  return path;
+}
+
+export function inferHomeDirFromObservation(obs: Observation): string {
+  if (!obs.path || !obs.displayPath) {
+    return "";
+  }
+  if (obs.displayPath === "~") {
+    return obs.path;
+  }
+  if (obs.displayPath.startsWith("~/")) {
+    const suffix = obs.displayPath.slice(1);
+    if (obs.path.endsWith(suffix)) {
+      return obs.path.slice(0, obs.path.length - suffix.length);
+    }
+  }
+  return "";
+}
+
+export function isAttentionStatus(status: ObservationStatus): boolean {
+  return (
+    status === "timeout" ||
+    status === "permission_denied" ||
+    status === "not_scanned" ||
+    status === "cancelled"
+  );
+}
+
+export function compareObservations(a: Observation, b: Observation): number {
+  if (a.reviewPriority !== b.reviewPriority) {
+    return a.reviewPriority - b.reviewPriority;
+  }
+  const aBytes = a.allocatedBytes ?? -1;
+  const bBytes = b.allocatedBytes ?? -1;
+  if (aBytes !== bBytes) {
+    return bBytes - aBytes;
+  }
+  return a.path.localeCompare(b.path);
+}
+
+export function upsertAndSortObservations(
+  current: Observation[],
+  incoming: Observation
+): Observation[] {
+  const next = current.filter((item) => item.path !== incoming.path);
+  next.push(incoming);
+  next.sort(compareObservations);
+  return next;
+}
+
+function attentionRank(status: ObservationStatus): number {
+  switch (status) {
+    case "timeout":
+      return 0;
+    case "permission_denied":
+      return 1;
+    case "not_scanned":
+      return 2;
+    case "cancelled":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+export function splitObservations(items: Observation[]): {
+  measured: Observation[];
+  attention: Observation[];
+} {
+  const measured: Observation[] = [];
+  const attention: Observation[] = [];
+
+  for (const item of items) {
+    if (isAttentionStatus(item.status)) {
+      attention.push(item);
+    } else {
+      measured.push(item);
+    }
+  }
+
+  measured.sort(compareObservations);
+  attention.sort((a, b) => {
+    const rankDiff = attentionRank(a.status) - attentionRank(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    return a.path.localeCompare(b.path);
+  });
+
+  return { measured, attention };
+}
+
+export function formatVolumeUsedPercent(usedBytes: number, totalBytes: number): number {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0 || !Number.isFinite(usedBytes)) {
+    return 0;
+  }
+  return Math.min(100, Math.max(0, Math.round((usedBytes / totalBytes) * 100)));
+}
+
+export function formatCategoryLabel(category: string): string {
+  switch (category) {
+    case "virtual_disk":
+      return "Disco virtual";
+    case "simulators":
+      return "Simuladores Xcode";
+    case "developer_tools":
+      return "Ferramentas de desenvolvimento";
+    case "cache_location":
+      return "Cache";
+    case "development_artifacts":
+      return "Artefatos de build";
+    case "possible_dump":
+      return "Dump .hprof";
+    case "applications":
+      return "Aplicativos";
+    case "personal_files":
+      return "Arquivos pessoais";
+    case "backups":
+      return "Backups";
+    case "repository_metadata":
+      return "Metadados de repositório (.git)";
+    case "system":
+      return "Sistema";
+    case "unknown":
+    default:
+      return "Área de armazenamento";
+  }
+}
+
+export function formatRiskLabel(risk: string): string {
+  switch (risk) {
+    case "high":
+      return "Alto";
+    case "medium":
+      return "Médio";
+    case "low":
+      return "Baixo";
+    default:
+      return risk || "—";
+  }
+}
+
+export function formatActionModeLabel(mode: string): string {
+  switch (mode) {
+    case "quarantine":
+      return "Quarentena";
+    case "guided":
+      return "Guiado";
+    case "readonly":
+      return "Somente leitura";
+    default:
+      return mode || "—";
+  }
+}
+
+export function formatStatusShort(status: ObservationStatus): string {
+  switch (status) {
+    case "timeout":
+      return "timeout";
+    case "permission_denied":
+      return "sem permissão";
+    case "not_scanned":
+      return "não escaneado";
+    case "cancelled":
+      return "cancelado";
+    case "partial":
+      return "parcial";
+    case "skipped_symlink":
+      return "symlink";
+    case "skipped_mount":
+      return "outro volume";
+    case "duplicate_hardlink":
+      return "hard link";
+    case "complete":
+    default:
+      return "concluído";
+  }
+}
+
+export function formatAgeDays(modTimeUnix: number, nowMs: number = Date.now()): string {
+  if (!Number.isFinite(modTimeUnix) || modTimeUnix <= 0) {
+    return "";
+  }
+  const diffDays = Math.floor((nowMs - modTimeUnix * 1000) / (1000 * 60 * 60 * 24));
+  if (diffDays <= 0) return "hoje";
+  if (diffDays === 1) return "há 1 dia";
+  return `há ${diffDays} dias`;
+}
+
+export function formatStagedAt(isoString: string, nowMs: number = Date.now()): string {
+  if (!isoString) return "—";
+  const parsed = Date.parse(isoString);
+  if (Number.isNaN(parsed)) return isoString;
+  const diffSec = Math.floor((nowMs - parsed) / 1000);
+  if (diffSec >= 0 && diffSec < 60) {
+    return "agora";
+  }
+  try {
+    return new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(new Date(parsed));
+  } catch {
+    return isoString;
+  }
+}
+
+export function formatElapsed(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+}
+
+export function formatQuarantineError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("restore destination already exists")) {
+    return "Não foi possível restaurar: o caminho de destino já existe no disco. Nada foi sobrescrito e o item continua seguro na quarentena.";
+  }
+  if (lower.includes("cross-device move")) {
+    return "A quarentena exige que o item esteja no mesmo volume do usuário. Movimentações entre volumes diferentes não são suportadas.";
+  }
+  if (lower.includes("not eligible for quarantine")) {
+    return `Caminho não elegível para quarentena pela política de segurança (${raw}).`;
+  }
+  if (lower.includes("quarantine entry not found")) {
+    return "Item não encontrado no manifesto da quarentena.";
+  }
+  if (lower.includes("outside quarantine root")) {
+    return "Operação bloqueada: caminho fora do diretório da quarentena.";
+  }
+  return raw || "Erro inesperado ao executar operação na quarentena.";
+}

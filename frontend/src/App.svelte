@@ -1,0 +1,655 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    CancelScan,
+    GetVolumeInfo,
+    InspectRoot,
+    ListQuarantine,
+    PurgeQuarantine,
+    RestoreFromQuarantine,
+    RetryArea,
+    RevealInFinder,
+    ScanDumps,
+    StageToQuarantine,
+    StartOverview
+  } from "../wailsjs/go/bridge/App";
+  import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
+  import AreaList from "./components/AreaList.svelte";
+  import Inspector from "./components/Inspector.svelte";
+  import QuarantineView from "./components/QuarantineView.svelte";
+  import Topbar from "./components/Topbar.svelte";
+  import {
+    formatQuarantineError,
+    inferHomeDirFromObservation,
+    shortenHomePath,
+    upsertAndSortObservations
+  } from "./lib/format";
+  import type {
+    ActiveTab,
+    Observation,
+    ProgressEvent,
+    QuarantineEntry,
+    ScanDoneEvent,
+    ScanMode,
+    ThemeMode,
+    VolumeInfo
+  } from "./lib/types";
+
+  const DEFAULT_OVERVIEW_BUDGET = 30;
+  const DEFAULT_INSPECT_BUDGET = 30;
+
+  let activeTab = $state<ActiveTab>("overview");
+  let volumeInfo = $state<VolumeInfo | null>(null);
+  let homeDir = $state("");
+
+  let overviewObservations = $state<Observation[]>([]);
+  let inspectObservations = $state<Observation[]>([]);
+  let dumpsObservations = $state<Observation[]>([]);
+  let dumpsScannedOnce = $state(false);
+
+  let drillStack = $state<string[]>([]);
+  let includeLargeFiles = $state(false);
+  let minFileMiB = $state(100);
+
+  let selectedPath = $state<string | null>(null);
+  let checkedPaths = $state<Set<string>>(new Set());
+
+  let activeScanMode = $state<ScanMode | null>(null);
+  let isScanning = $state(false);
+  let replacingScan = $state(false);
+  let userCancelled = $state(false);
+  let progress = $state<ProgressEvent | null>(null);
+  let retryingPath = $state<string | null>(null);
+
+  let quarantineEntries = $state<QuarantineEntry[]>([]);
+  let stagingBusy = $state(false);
+  let busyRestoreId = $state<string | null>(null);
+  let purging = $state(false);
+  let quarantineError = $state<string | null>(null);
+
+  let toastMessage = $state<string | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let themeOverride = $state<ThemeMode | null>(null);
+  let systemPrefersDark = $state(false);
+
+  let resolvedTheme = $derived<ThemeMode>(
+    themeOverride ?? (systemPrefersDark ? "dark" : "light")
+  );
+
+  let visibleObservations = $derived.by(() => {
+    if (activeTab === "dumps") return dumpsObservations;
+    if (drillStack.length > 0) return inspectObservations;
+    return overviewObservations;
+  });
+
+  let selectedObservation = $derived.by(() => {
+    if (!selectedPath) return null;
+    return visibleObservations.find((obs) => obs.path === selectedPath) ?? null;
+  });
+
+  let stagedQuarantineBytes = $derived(
+    quarantineEntries
+      .filter((entry) => entry.status === "staged")
+      .reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
+  );
+
+  function showToast(msg: string) {
+    toastMessage = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastMessage = null;
+      toastTimer = null;
+    }, 2800);
+  }
+
+  function applyTheme(override: ThemeMode | null) {
+    const root = document.documentElement;
+    if (override) {
+      root.setAttribute("data-theme", override);
+    } else {
+      root.removeAttribute("data-theme");
+    }
+  }
+
+  function toggleTheme() {
+    const next: ThemeMode = resolvedTheme === "dark" ? "light" : "dark";
+    themeOverride = next;
+    applyTheme(next);
+  }
+
+  async function refreshVolumeInfo() {
+    try {
+      const info = await GetVolumeInfo();
+      volumeInfo = info;
+      if (!homeDir && info?.path && info.path !== "/") {
+        homeDir = info.path;
+      }
+    } catch {
+      // Keep previous volume info if query fails transiently.
+    }
+  }
+
+  async function refreshQuarantine() {
+    try {
+      const list = await ListQuarantine();
+      quarantineEntries = Array.isArray(list) ? list : [];
+    } catch (err) {
+      quarantineError = formatQuarantineError(err);
+    }
+  }
+
+  async function startOverviewScan() {
+    const wasScanning = isScanning;
+    drillStack = [];
+    checkedPaths = new Set();
+    selectedPath = null;
+    overviewObservations = [];
+    progress = null;
+    retryingPath = null;
+    userCancelled = false;
+    replacingScan = wasScanning;
+    activeScanMode = "overview";
+    isScanning = true;
+    try {
+      await StartOverview(DEFAULT_OVERVIEW_BUDGET);
+    } catch (err) {
+      isScanning = false;
+      activeScanMode = null;
+      showToast(`Erro ao iniciar diagnóstico: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      replacingScan = false;
+    }
+  }
+
+  async function startInspectScan(rootPath: string) {
+    const wasScanning = isScanning;
+    checkedPaths = new Set();
+    selectedPath = null;
+    inspectObservations = [];
+    progress = null;
+    retryingPath = null;
+    userCancelled = false;
+    replacingScan = wasScanning;
+    activeScanMode = "inspect";
+    isScanning = true;
+    try {
+      await InspectRoot(rootPath, includeLargeFiles, minFileMiB, DEFAULT_INSPECT_BUDGET);
+    } catch (err) {
+      isScanning = false;
+      activeScanMode = null;
+      showToast(`Erro ao inspecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      replacingScan = false;
+    }
+  }
+
+  async function startDumpsScan() {
+    const wasScanning = isScanning;
+    checkedPaths = new Set();
+    selectedPath = null;
+    dumpsObservations = [];
+    dumpsScannedOnce = true;
+    progress = null;
+    retryingPath = null;
+    userCancelled = false;
+    replacingScan = wasScanning;
+    activeScanMode = "dumps";
+    isScanning = true;
+    try {
+      await ScanDumps();
+    } catch (err) {
+      isScanning = false;
+      activeScanMode = null;
+      showToast(`Erro ao procurar dumps: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      replacingScan = false;
+    }
+  }
+
+  async function handleRetryArea(path: string, budgetSeconds: number) {
+    const wasScanning = isScanning;
+    retryingPath = path;
+    progress = null;
+    userCancelled = false;
+    replacingScan = wasScanning;
+    activeScanMode = "retry";
+    isScanning = true;
+    try {
+      await RetryArea(path, budgetSeconds);
+    } catch (err) {
+      isScanning = false;
+      activeScanMode = null;
+      retryingPath = null;
+      showToast(`Erro ao retomar área: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      replacingScan = false;
+    }
+  }
+
+  async function handleCancelScan() {
+    userCancelled = true;
+    try {
+      await CancelScan();
+    } catch {
+      userCancelled = false;
+    }
+  }
+
+  function handleSelectTab(tab: ActiveTab) {
+    if (tab === activeTab) return;
+    activeTab = tab;
+    checkedPaths = new Set();
+
+    if (tab === "dumps") {
+      if (!dumpsScannedOnce) {
+        void startDumpsScan();
+      } else {
+        selectedPath = dumpsObservations[0]?.path ?? null;
+      }
+    } else if (tab === "overview") {
+      const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
+      selectedPath = list[0]?.path ?? null;
+    } else if (tab === "quarantine") {
+      void refreshQuarantine();
+    }
+  }
+
+  function handleRescan() {
+    void refreshVolumeInfo();
+    if (activeTab === "quarantine") {
+      void refreshQuarantine();
+      showToast("Quarentena atualizada");
+      return;
+    }
+    if (activeTab === "dumps") {
+      void startDumpsScan();
+      return;
+    }
+    if (drillStack.length > 0) {
+      void startInspectScan(drillStack[drillStack.length - 1]);
+    } else {
+      void startOverviewScan();
+    }
+  }
+
+  function handleDrill(path: string) {
+    if (drillStack[drillStack.length - 1] !== path) {
+      drillStack = [...drillStack, path];
+    }
+    void startInspectScan(path);
+  }
+
+  async function handleNavigateBreadcrumb(index: number | null) {
+    if (index === null) {
+      if (isScanning && activeScanMode === "inspect") {
+        await handleCancelScan();
+      }
+      drillStack = [];
+      checkedPaths = new Set();
+      selectedPath = overviewObservations[0]?.path ?? null;
+      return;
+    }
+    const target = drillStack[index];
+    if (!target) return;
+    drillStack = drillStack.slice(0, index + 1);
+    void startInspectScan(target);
+  }
+
+  function handleToggleLargeFiles(enabled: boolean) {
+    includeLargeFiles = enabled;
+    if (drillStack.length > 0) {
+      void startInspectScan(drillStack[drillStack.length - 1]);
+    }
+  }
+
+  function handleChangeMinFileMiB(mib: number) {
+    minFileMiB = mib;
+    if (includeLargeFiles && drillStack.length > 0) {
+      void startInspectScan(drillStack[drillStack.length - 1]);
+    }
+  }
+
+  function handleSelectObservation(obs: Observation) {
+    selectedPath = obs.path;
+  }
+
+  function handleToggleCheck(path: string, checked: boolean) {
+    const next = new Set(checkedPaths);
+    if (checked) {
+      next.add(path);
+    } else {
+      next.delete(path);
+    }
+    checkedPaths = next;
+  }
+
+  function handleClearChecks() {
+    checkedPaths = new Set();
+  }
+
+  async function handleStagePaths(paths: string[]) {
+    if (paths.length === 0 || stagingBusy) return;
+    stagingBusy = true;
+    quarantineError = null;
+    try {
+      const staged = await StageToQuarantine(paths);
+      const stagedSet = new Set(staged.map((entry) => entry.originalPath));
+      if (stagedSet.size > 0) {
+        overviewObservations = overviewObservations.filter((obs) => !stagedSet.has(obs.path));
+        inspectObservations = inspectObservations.filter((obs) => !stagedSet.has(obs.path));
+        dumpsObservations = dumpsObservations.filter((obs) => !stagedSet.has(obs.path));
+
+        const nextChecks = new Set(checkedPaths);
+        for (const p of stagedSet) {
+          nextChecks.delete(p);
+        }
+        checkedPaths = nextChecks;
+
+        if (selectedPath && stagedSet.has(selectedPath)) {
+          selectedPath = visibleObservations[0]?.path ?? null;
+        }
+        showToast(`${staged.length} item(ns) movido(s) para Quarentena (reversível)`);
+        await refreshQuarantine();
+      }
+    } catch (err) {
+      showToast(formatQuarantineError(err));
+    } finally {
+      stagingBusy = false;
+    }
+  }
+
+  function handleBulkStage() {
+    const paths = visibleObservations
+      .filter((obs) => obs.eligible && checkedPaths.has(obs.path))
+      .map((obs) => obs.path);
+    void handleStagePaths(paths);
+  }
+
+  async function handleCopyCommand(command: string) {
+    if (!command) return;
+    try {
+      const ok = await ClipboardSetText(command);
+      if (ok) {
+        showToast("Comando copiado para a área de transferência");
+        return;
+      }
+    } catch {
+      // Fallback to browser clipboard API if Wails runtime clipboard is unavailable.
+    }
+    try {
+      await navigator.clipboard.writeText(command);
+      showToast("Comando copiado para a área de transferência");
+    } catch {
+      showToast("Não foi possível copiar o comando automaticamente");
+    }
+  }
+
+  async function handleRevealInFinder(path: string) {
+    try {
+      await RevealInFinder(path);
+    } catch (err) {
+      showToast(`Não foi possível abrir no Finder: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function handleRestore(entryId: string) {
+    busyRestoreId = entryId;
+    quarantineError = null;
+    try {
+      const restored = await RestoreFromQuarantine(entryId);
+      showToast(`Restaurado para ${shortenHomePath(restored.originalPath, homeDir)}`);
+      await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
+    } catch (err) {
+      const msg = formatQuarantineError(err);
+      quarantineError = msg;
+      showToast(msg);
+    } finally {
+      busyRestoreId = null;
+    }
+  }
+
+  async function handlePurge(entryIds: string[]) {
+    if (entryIds.length === 0 || purging) return;
+    purging = true;
+    quarantineError = null;
+    try {
+      const purged = await PurgeQuarantine(entryIds);
+      showToast(`${purged.length} item(ns) apagado(s) definitivamente · audit log atualizado`);
+      await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
+    } catch (err) {
+      const msg = formatQuarantineError(err);
+      quarantineError = msg;
+      showToast(msg);
+    } finally {
+      purging = false;
+    }
+  }
+
+  onMount(() => {
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    systemPrefersDark = mediaQuery.matches;
+    const onThemeMediaChange = (event: MediaQueryListEvent) => {
+      systemPrefersDark = event.matches;
+    };
+    mediaQuery.addEventListener("change", onThemeMediaChange);
+
+    const unsubscribers: Array<() => void> = [];
+    if (typeof window !== "undefined" && (window as unknown as { runtime?: unknown }).runtime) {
+      unsubscribers.push(
+        EventsOn("scan:progress", (ev: ProgressEvent) => {
+          progress = ev;
+        })
+      );
+
+      unsubscribers.push(
+        EventsOn("scan:observation", (obs: Observation) => {
+          if (!obs || !obs.path) return;
+          if (!homeDir) {
+            const inferred = inferHomeDirFromObservation(obs);
+            if (inferred) homeDir = inferred;
+          }
+
+          if (activeScanMode === "dumps") {
+            if (obs.category !== "possible_dump" && !obs.path.toLowerCase().endsWith(".hprof")) {
+              return;
+            }
+            dumpsObservations = upsertAndSortObservations(dumpsObservations, obs);
+            if (!selectedPath && activeTab === "dumps") {
+              selectedPath = dumpsObservations[0]?.path ?? null;
+            }
+          } else if (activeScanMode === "inspect") {
+            const currentRoot = drillStack[drillStack.length - 1];
+            if (
+              currentRoot &&
+              obs.path !== currentRoot &&
+              !obs.path.startsWith(currentRoot === "/" ? "/" : `${currentRoot}/`)
+            ) {
+              return;
+            }
+            inspectObservations = upsertAndSortObservations(inspectObservations, obs);
+            if (!selectedPath && activeTab === "overview" && drillStack.length > 0) {
+              selectedPath = inspectObservations[0]?.path ?? null;
+            }
+          } else if (activeScanMode === "retry") {
+            if (retryingPath && obs.path !== retryingPath) {
+              return;
+            }
+            if (drillStack.length > 0) {
+              inspectObservations = upsertAndSortObservations(inspectObservations, obs);
+            } else {
+              overviewObservations = upsertAndSortObservations(overviewObservations, obs);
+            }
+            if (retryingPath === obs.path) {
+              retryingPath = null;
+            }
+          } else if (activeScanMode === "overview") {
+            overviewObservations = upsertAndSortObservations(overviewObservations, obs);
+            if (!selectedPath && activeTab === "overview" && drillStack.length === 0) {
+              selectedPath = overviewObservations[0]?.path ?? null;
+            }
+          }
+        })
+      );
+
+      unsubscribers.push(
+        EventsOn("scan:done", (ev: ScanDoneEvent) => {
+          if (ev?.mode && activeScanMode && ev.mode !== activeScanMode) {
+            return;
+          }
+          if (ev?.cancelled && replacingScan) {
+            return;
+          }
+          const wasUserCancelled = userCancelled;
+          userCancelled = false;
+          isScanning = false;
+          retryingPath = null;
+          if (!ev?.mode || ev.mode === activeScanMode) {
+            activeScanMode = null;
+          }
+          if (ev?.error) {
+            showToast(`Varredura encerrada com erro: ${ev.error}`);
+          } else if (ev?.cancelled && wasUserCancelled) {
+            showToast("Varredura interrompida");
+          } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
+            showToast(`Área retomada: ${shortenHomePath(ev.root, homeDir)}`);
+          }
+        })
+      );
+
+      unsubscribers.push(
+        EventsOn("quarantine:updated", (entries: QuarantineEntry[]) => {
+          quarantineEntries = Array.isArray(entries) ? entries : [];
+        })
+      );
+    }
+
+    void refreshVolumeInfo();
+    void refreshQuarantine();
+    void startOverviewScan();
+
+    return () => {
+      mediaQuery.removeEventListener("change", onThemeMediaChange);
+      for (const unsub of unsubscribers) {
+        try {
+          unsub();
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      if (toastTimer) clearTimeout(toastTimer);
+    };
+  });
+</script>
+
+<div class="app-window">
+  <Topbar
+    {activeTab}
+    {volumeInfo}
+    quarantineCount={quarantineEntries.length}
+    quarantineBytes={stagedQuarantineBytes}
+    {isScanning}
+    {resolvedTheme}
+    onSelectTab={handleSelectTab}
+    onRescan={handleRescan}
+    onCancel={handleCancelScan}
+    onToggleTheme={toggleTheme}
+  />
+
+  {#if activeTab === "quarantine"}
+    <QuarantineView
+      entries={quarantineEntries}
+      {homeDir}
+      busyEntryId={busyRestoreId}
+      {purging}
+      errorMessage={quarantineError}
+      onRestore={handleRestore}
+      onPurge={handlePurge}
+      onDismissError={() => (quarantineError = null)}
+    />
+  {:else}
+    <main class="split">
+      <section class="list-pane">
+        <AreaList
+          mode={activeTab === "dumps" ? "dumps" : "overview"}
+          observations={visibleObservations}
+          drillStack={activeTab === "overview" ? drillStack : []}
+          {homeDir}
+          {selectedPath}
+          {checkedPaths}
+          {isScanning}
+          {progress}
+          {retryingPath}
+          {stagingBusy}
+          {includeLargeFiles}
+          {minFileMiB}
+          onSelect={handleSelectObservation}
+          onToggleCheck={handleToggleCheck}
+          onClearChecks={handleClearChecks}
+          onDrill={handleDrill}
+          onNavigateBreadcrumb={handleNavigateBreadcrumb}
+          onRetry={handleRetryArea}
+          onBulkStage={handleBulkStage}
+          onToggleLargeFiles={handleToggleLargeFiles}
+          onChangeMinFileMiB={handleChangeMinFileMiB}
+        />
+      </section>
+
+      <Inspector
+        observation={selectedObservation}
+        {retryingPath}
+        {stagingBusy}
+        onStage={handleStagePaths}
+        onCopyCommand={handleCopyCommand}
+        onReveal={handleRevealInFinder}
+        onRetry={handleRetryArea}
+        onDrill={handleDrill}
+      />
+    </main>
+  {/if}
+
+  {#if toastMessage}
+    <div class="toast" role="status" aria-live="polite">{toastMessage}</div>
+  {/if}
+</div>
+
+<style>
+  .app-window {
+    height: 100vh;
+    width: 100vw;
+    display: flex;
+    flex-direction: column;
+    background: var(--canvas);
+    overflow: hidden;
+  }
+
+  .split {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+    min-height: 0;
+  }
+
+  .list-pane {
+    border-right: 1px solid var(--border);
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    max-width: 420px;
+    background: var(--text-primary);
+    color: var(--surface);
+    padding: 8px 13px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.4;
+    z-index: 40;
+    pointer-events: none;
+  }
+</style>

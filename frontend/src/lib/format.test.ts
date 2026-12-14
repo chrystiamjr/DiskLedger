@@ -1,0 +1,192 @@
+import { describe, it, expect } from "vitest";
+import {
+  formatBinaryBytes,
+  shortenHomePath,
+  inferHomeDirFromObservation,
+  upsertAndSortObservations,
+  splitObservations,
+  formatQuarantineError,
+  formatVolumeUsedPercent,
+  formatAgeDays,
+  formatElapsed
+} from "./format";
+import type { Observation } from "./types";
+
+function makeObs(overrides: Partial<Observation> & { path: string }): Observation {
+  const { path, ...rest } = overrides;
+  return {
+    id: `directory:${path}`,
+    path,
+    displayPath: path,
+    kind: "directory",
+    status: "complete",
+    category: "cache_location",
+    risk: "medium",
+    reviewPriority: 0,
+    actionMode: "quarantine",
+    eligible: true,
+    hint: "Inspect cached packages",
+    guidedCommand: "",
+    detail: "",
+    allocatedBytes: 1024 * 1024,
+    logicalBytes: null,
+    hardLinks: 0,
+    app: "",
+    modTimeUnix: 0,
+    canDrill: true,
+    ...rest
+  };
+}
+
+describe("formatBinaryBytes", () => {
+  it("formats null as pending dash and bytes in binary units", () => {
+    expect(formatBinaryBytes(null)).toBe("—");
+    expect(formatBinaryBytes(undefined)).toBe("—");
+    expect(formatBinaryBytes(-1)).toBe("—");
+    expect(formatBinaryBytes(0)).toBe("0 B");
+    expect(formatBinaryBytes(512)).toBe("512 B");
+    expect(formatBinaryBytes(1024)).toBe("1,0 KiB");
+    expect(formatBinaryBytes(1024 * 1024 * 1024)).toBe("1,0 GiB");
+    expect(formatBinaryBytes(256 * 1024 * 1024)).toBe("256,0 MiB");
+    expect(formatBinaryBytes(1.5 * 1024 * 1024 * 1024 * 1024)).toBe("1,5 TiB");
+  });
+});
+
+describe("shortenHomePath", () => {
+  it("replaces home prefix with ~", () => {
+    expect(shortenHomePath("/Users/alice/.gradle/caches", "/Users/alice")).toBe("~/.gradle/caches");
+    expect(shortenHomePath("/Users/alice", "/Users/alice")).toBe("~");
+    expect(shortenHomePath("/Users/alice/.gradle/caches", "/Users/alice/")).toBe("~/.gradle/caches");
+  });
+
+  it("does not replace partial sibling prefixes or non-home paths", () => {
+    expect(shortenHomePath("/Users/alice2/.gradle", "/Users/alice")).toBe("/Users/alice2/.gradle");
+    expect(shortenHomePath("/Applications", "/Users/alice")).toBe("/Applications");
+    expect(shortenHomePath("/Users/alice/Downloads", "")).toBe("/Users/alice/Downloads");
+  });
+});
+
+describe("upsertAndSortObservations", () => {
+  it("sorts by reviewPriority asc, then allocatedBytes desc, then path asc", () => {
+    let list: Observation[] = [];
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/Downloads", reviewPriority: 1, allocatedBytes: 5000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/.npm/_cacache", reviewPriority: 0, allocatedBytes: 1000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/.gradle/caches", reviewPriority: 0, allocatedBytes: 4000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/Workspace", reviewPriority: 2, allocatedBytes: 9000 })
+    );
+
+    expect(list.map((o) => o.path)).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache",
+      "/Users/alice/Downloads",
+      "/Users/alice/Workspace"
+    ]);
+  });
+
+  it("deduplicates by path when retrying an incomplete area", () => {
+    const initial = [
+      makeObs({
+        path: "/Users/alice/Workspace",
+        status: "timeout",
+        allocatedBytes: null,
+        reviewPriority: 2
+      }),
+      makeObs({
+        path: "/Users/alice/.gradle/caches",
+        status: "complete",
+        allocatedBytes: 2048,
+        reviewPriority: 0
+      })
+    ];
+
+    const updated = upsertAndSortObservations(
+      initial,
+      makeObs({
+        path: "/Users/alice/Workspace",
+        status: "complete",
+        allocatedBytes: 8192,
+        reviewPriority: 2
+      })
+    );
+
+    expect(updated).toHaveLength(2);
+    const ws = updated.find((o) => o.path === "/Users/alice/Workspace");
+    expect(ws?.status).toBe("complete");
+    expect(ws?.allocatedBytes).toBe(8192);
+  });
+});
+
+describe("splitObservations", () => {
+  it("separates measured observations from timeout and permission_denied items", () => {
+    const items = [
+      makeObs({ path: "/a", status: "complete", allocatedBytes: 500 }),
+      makeObs({ path: "/b", status: "timeout", allocatedBytes: null }),
+      makeObs({ path: "/c", status: "permission_denied", allocatedBytes: null }),
+      makeObs({ path: "/d", status: "partial", allocatedBytes: 300 }),
+      makeObs({ path: "/e", status: "not_scanned", allocatedBytes: null })
+    ];
+
+    const { measured, attention } = splitObservations(items);
+    expect(measured.map((o) => o.path)).toEqual(["/a", "/d"]);
+    expect(attention.map((o) => o.path)).toEqual(["/b", "/c", "/e"]);
+  });
+});
+
+describe("formatQuarantineError", () => {
+  it("translates ErrDestinationExists clearly without overwriting", () => {
+    const msg = formatQuarantineError(new Error("restore destination already exists: /Users/alice/.npm"));
+    expect(msg).toContain("já existe");
+    expect(msg).toContain("sobrescrito");
+  });
+
+  it("translates ErrCrossDevice and ErrNotEligible cleanly", () => {
+    expect(formatQuarantineError("cross-device move is not supported for quarantine")).toContain("mesmo volume");
+    expect(formatQuarantineError("path is not eligible for quarantine")).toContain("elegível");
+  });
+});
+
+describe("formatVolumeUsedPercent", () => {
+  it("computes clamped percentage", () => {
+    expect(formatVolumeUsedPercent(0, 0)).toBe(0);
+    expect(formatVolumeUsedPercent(80, 100)).toBe(80);
+    expect(formatVolumeUsedPercent(120, 100)).toBe(100);
+  });
+});
+
+describe("inferHomeDirFromObservation", () => {
+  it("infers home directory from ~ displayPath", () => {
+    const obs = makeObs({
+      path: "/Users/alice/.gradle/caches",
+      displayPath: "~/.gradle/caches"
+    });
+    expect(inferHomeDirFromObservation(obs)).toBe("/Users/alice");
+  });
+
+  it("returns empty string for non-home paths", () => {
+    const obs = makeObs({ path: "/Applications", displayPath: "/Applications" });
+    expect(inferHomeDirFromObservation(obs)).toBe("");
+  });
+});
+
+describe("formatAgeDays and formatElapsed", () => {
+  it("formats age in days and elapsed durations", () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    expect(formatAgeDays(0, now)).toBe("");
+    expect(formatAgeDays(Math.floor(now / 1000) - 3600, now)).toBe("hoje");
+    expect(formatAgeDays(Math.floor(now / 1000) - 86400, now)).toBe("há 1 dia");
+    expect(formatAgeDays(Math.floor(now / 1000) - 86400 * 19, now)).toBe("há 19 dias");
+    expect(formatElapsed(450)).toBe("450 ms");
+    expect(formatElapsed(2350)).toBe("2,4 s");
+  });
+});
