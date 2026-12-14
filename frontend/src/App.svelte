@@ -259,7 +259,7 @@
   }
 
   async function handleCancelScan(silent = false) {
-    userCancelled = !silent;
+    userCancelled = silent !== true;
     try {
       await CancelScan();
     } catch {
@@ -596,7 +596,7 @@
     {resolvedTheme}
     onSelectTab={handleSelectTab}
     onRescan={handleRescan}
-    onCancel={handleCancelScan}
+    onCancel={() => handleCancelScan(false)}
     onToggleTheme={toggleTheme}
   />
 
