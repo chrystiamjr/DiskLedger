@@ -8,7 +8,7 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
 
 - **Concurrent storage overview:** Bounded-worker, time-budgeted scanner for common macOS developer storage roots with live streaming progress and cancellation.
 - **Drill-down inspection:** Inspect child directories and optional large files (`>= minFileMiB`), retry timed-out areas with a dedicated budget, and reveal any existing item in Finder.
-- **JVM heap dump scanner:** Finds `*.hprof` files using `~/.config/heap-sweeper/config.conf` (`scan_folders`, `min_age_days`, `min_size_mb`, `exclude_paths`, `app_detection`) and identifies the originating app (JetBrains IDEs, Android Studio, Eclipse, Gradle, Maven, Tomcat, Jenkins, and more).
+- **JVM heap dump scanner:** Finds `*.hprof` files using `~/.config/heap-sweeper/config.conf` (`scan_folders`, `min_age_days`, `min_size_mb`, `excluded_patterns`, `app_detection`) and identifies the originating app (JetBrains IDEs, Android Studio, Eclipse, Gradle, Maven, Tomcat, Jenkins, and more).
 - **Backend safety policy (`internal/policy`):** Every path is classified into one of three action modes (`quarantine`, `guided`, or `readonly`) before display and re-evaluated before staging.
 - **Two-stage reversible quarantine (`internal/quarantine`):** Items are never deleted directly from their original location; they are staged into a same-volume quarantine directory first and can be restored byte-for-byte or explicitly purged later.
 - **Append-only audit log:** Every `STAGE`, `RESTORE`, and `PURGE` operation is recorded in `~/.local/state/heap-sweeper/cleanup-YYYY-MM-DD.log`.
@@ -105,7 +105,7 @@ CI runs these checks on `macos-latest` on every push and pull request. See `.git
 ## Configuration & State
 
 - **Config file (optional):** `~/.config/heap-sweeper/config.conf` (respects `XDG_CONFIG_HOME`)
-  - Keys: `scan_folders`, `min_age_days`, `min_size_mb`, `exclude_paths`, `app_detection`
+  - Keys: `scan_folders`, `min_age_days`, `min_size_mb`, `excluded_patterns`, `app_detection`
 - **Quarantine root & manifest:** `~/.local/state/heap-sweeper/quarantine/manifest.jsonl` (respects `XDG_STATE_HOME`)
 - **Daily audit log:** `~/.local/state/heap-sweeper/cleanup-YYYY-MM-DD.log`
 
