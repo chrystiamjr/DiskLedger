@@ -1,0 +1,297 @@
+package classify
+
+import (
+	"path/filepath"
+	"strings"
+)
+
+// Category identifies a storage area classification matching lib/diagnose.sh.
+type Category string
+
+const (
+	VirtualDisk          Category = "virtual_disk"
+	Simulators           Category = "simulators"
+	DeveloperTools       Category = "developer_tools"
+	CacheLocation        Category = "cache_location"
+	DevelopmentArtifacts Category = "development_artifacts"
+	PossibleDump         Category = "possible_dump"
+	Applications         Category = "applications"
+	PersonalFiles        Category = "personal_files"
+	Backups              Category = "backups"
+	RepositoryMetadata   Category = "repository_metadata"
+	System               Category = "system"
+	Unknown              Category = "unknown"
+)
+
+// Risk represents the safety sensitivity of modifying a storage area.
+type Risk string
+
+const (
+	RiskHigh   Risk = "high"
+	RiskMedium Risk = "medium"
+	RiskLow    Risk = "low"
+)
+
+// Result holds classification metadata, review priority, hint, and an optional
+// strictly read-only inspection command for external-tool-managed areas.
+type Result struct {
+	Category       Category
+	Risk           Risk
+	ReviewPriority int
+	Hint           string
+	GuidedCommand  string
+}
+
+var personalSubdirs = []string{
+	"Downloads",
+	"Documents",
+	"Desktop",
+	"Movies",
+	"Pictures",
+	"Music",
+}
+
+var systemPrefixes = []string{
+	"/private/var/vm",
+	"/System",
+	"/proc",
+	"/sys",
+	"/dev",
+}
+
+// Path classifies a filesystem path using the precedence order in lib/diagnose.sh.
+func Path(path, homeDir string) Result {
+	cleanPath := filepath.Clean(path)
+	cleanHome := ""
+	if homeDir != "" {
+		cleanHome = filepath.Clean(homeDir)
+	}
+
+	cat := Unknown
+	risk := RiskHigh
+	guided := ""
+
+	switch {
+	case hasSegment(cleanPath, ".git"):
+		cat = RepositoryMetadata
+	case hasSegment(cleanPath, "Library/Containers/com.docker.docker") || strings.HasSuffix(cleanPath, "/Docker.raw"):
+		cat = VirtualDisk
+		guided = "docker system df"
+	case strings.HasSuffix(cleanPath, ".qcow2"):
+		cat = VirtualDisk
+	case hasSegment(cleanPath, "CoreSimulator"):
+		cat = Simulators
+		if hasPrefixDir(cleanPath, "/Library/Developer/CoreSimulator") {
+			guided = "xcrun simctl runtime list"
+		} else {
+			guided = "xcrun simctl list devices unavailable"
+		}
+	case hasSegment(cleanPath, "Library/Developer"):
+		cat = DeveloperTools
+	case hasAnySegment(cleanPath, ".npm", ".cache", ".pub-cache", "Library/Caches"):
+		cat = CacheLocation
+		risk = RiskMedium
+	case hasAnySegment(cleanPath, ".gradle", ".yarn", ".nvm", ".dartServer", "node_modules") ||
+		strings.HasSuffix(cleanPath, "/target") ||
+		strings.HasSuffix(cleanPath, "/build"):
+		cat = DevelopmentArtifacts
+		risk = RiskMedium
+	case hasAnySuffix(cleanPath, ".hprof", ".heapsnapshot", ".dmp", ".core"):
+		cat = PossibleDump
+		risk = RiskMedium
+	case strings.Contains(cleanPath, "/Backups") ||
+		strings.Contains(cleanPath, "/backups") ||
+		strings.HasSuffix(cleanPath, ".backupbundle") ||
+		strings.HasSuffix(cleanPath, ".sparsebundle"):
+		cat = Backups
+	case matchesAnyPrefixDir(cleanPath, systemPrefixes):
+		cat = System
+	case strings.HasSuffix(cleanPath, ".app") || hasPrefixDir(cleanPath, "/Applications"):
+		cat = Applications
+		guided = "open /Applications"
+	case matchesPersonalDir(cleanPath, cleanHome):
+		cat = PersonalFiles
+	}
+
+	return Result{
+		Category:       cat,
+		Risk:           risk,
+		ReviewPriority: reviewPriority(cat),
+		Hint:           hintFor(cleanPath, cat),
+		GuidedCommand:  guided,
+	}
+}
+
+func reviewPriority(cat Category) int {
+	switch cat {
+	case CacheLocation, DevelopmentArtifacts, DeveloperTools, Simulators, PossibleDump, VirtualDisk, Applications:
+		return 0
+	case PersonalFiles:
+		return 1
+	default:
+		return 2
+	}
+}
+
+var pathHints = []struct {
+	marker string
+	hint   string
+}{
+	{"/.gradle/wrapper/dists", "Review downloaded Gradle versions"},
+	{"/.gradle/caches", "Inspect build and dependency caches"},
+	{"/.npm/_npx", "Review npx package installs"},
+	{"/.npm/_cacache", "Inspect npm package cache"},
+	{"/.yarn", "Inspect Yarn packages and versions"},
+	{"/.nvm", "Review installed Node versions"},
+	{"/.pub-cache", "Inspect Dart packages"},
+	{"/.dartServer", "Inspect Dart analysis data"},
+	{"/.local", "Inspect local tools and environments"},
+}
+
+func hintFor(cleanPath string, cat Category) string {
+	for _, entry := range pathHints {
+		if strings.Contains(cleanPath, entry.marker) {
+			return entry.hint
+		}
+	}
+
+	switch cat {
+	case VirtualDisk:
+		return "Review images/cache in Docker"
+	case Simulators:
+		return "Review devices/runtimes in Xcode"
+	case CacheLocation, DevelopmentArtifacts:
+		return "Inspect cached packages and builds"
+	case DeveloperTools:
+		return "Review SDKs and build artifacts"
+	case Applications:
+		return "Review apps you no longer use"
+	case PersonalFiles:
+		return "Review before archiving off-volume"
+	case PossibleDump:
+		return "Check whether debugging still needs it"
+	case Backups:
+		return "Review retention in the backup app"
+	case RepositoryMetadata, System:
+		return "Keep; not a cleanup candidate"
+	default:
+		return "Open this area to identify its contents"
+	}
+}
+
+var filenamePatterns = []struct {
+	prefix string
+	app    string
+}{
+	{"java_error_in_phpstorm", "PhpStorm"},
+	{"java_error_in_webstorm", "WebStorm"},
+	{"java_error_in_idea", "IntelliJ IDEA"},
+	{"java_error_in_intellij", "IntelliJ IDEA"},
+	{"java_error_in_pycharm", "PyCharm"},
+	{"java_error_in_rider", "Rider"},
+	{"java_error_in_goland", "GoLand"},
+	{"java_error_in_datagrip", "DataGrip"},
+	{"java_error_in_rubymine", "RubyMine"},
+	{"java_error_in_clion", "CLion"},
+	{"java_error_in_studio", "Android Studio"},
+	{"java_error_in_dataspell", "DataSpell"},
+	{"java_error_in_aqua", "Aqua"},
+	{"java_error_in_fleet", "Fleet"},
+	{"heapdump_", "Eclipse"},
+}
+
+var pathAppPatterns = []struct {
+	marker string
+	app    string
+}{
+	{"/Library/Logs/JetBrains/", "JetBrains"},
+	{"/Library/Application Support/JetBrains/", "JetBrains"},
+	{"/.config/JetBrains/", "JetBrains"},
+	{"/.cache/JetBrains/", "JetBrains"},
+	{"/.gradle/", "Gradle daemon"},
+	{"/.m2/", "Maven"},
+	{"/var/log/jenkins/", "Jenkins"},
+	{"/jenkins/", "Jenkins"},
+	{"/.android/", "Android tools"},
+	{"/elasticsearch/", "Elasticsearch"},
+	{"/tomcat/", "Tomcat"},
+	{"/kafka/", "Kafka"},
+	{"/cassandra/", "Cassandra"},
+}
+
+// DetectHprofApp infers the application that created a .hprof file using
+// filename patterns first, then parent-path heuristics.
+func DetectHprofApp(path string, enabled bool) string {
+	if !enabled {
+		return "—"
+	}
+
+	name := filepath.Base(path)
+	for _, pat := range filenamePatterns {
+		if strings.HasPrefix(name, pat.prefix) {
+			return pat.app
+		}
+	}
+	if strings.HasPrefix(name, "java_pid") && strings.HasSuffix(name, ".hprof") {
+		return "JVM (jmap)"
+	}
+	if strings.HasPrefix(name, "hs_err_pid") {
+		return "JVM crash"
+	}
+
+	slashPath := filepath.ToSlash(path)
+	for _, pat := range pathAppPatterns {
+		if strings.Contains(slashPath, pat.marker) {
+			return pat.app
+		}
+	}
+
+	return "Unknown"
+}
+
+func hasSegment(cleanPath, seg string) bool {
+	return strings.HasSuffix(cleanPath, "/"+seg) || strings.Contains(cleanPath, "/"+seg+"/")
+}
+
+func hasAnySegment(cleanPath string, segs ...string) bool {
+	for _, seg := range segs {
+		if hasSegment(cleanPath, seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnySuffix(s string, suffixes ...string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(s, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixDir(cleanPath, dir string) bool {
+	return cleanPath == dir || strings.HasPrefix(cleanPath, dir+"/")
+}
+
+func matchesAnyPrefixDir(cleanPath string, dirs []string) bool {
+	for _, dir := range dirs {
+		if hasPrefixDir(cleanPath, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesPersonalDir(cleanPath, cleanHome string) bool {
+	if cleanHome == "" {
+		return false
+	}
+	for _, sub := range personalSubdirs {
+		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, sub)) {
+			return true
+		}
+	}
+	return false
+}
