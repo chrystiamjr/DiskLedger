@@ -94,6 +94,13 @@ type stageCandidate struct {
 	allocatedBytes int64
 }
 
+func (m *Manager) requireStateDir() error {
+	if m.stateDir == "" {
+		return errors.New("quarantine state directory is empty")
+	}
+	return nil
+}
+
 // Stage validates every path with policy.EvaluateForStage and same-volume checks,
 // then atomically moves each item into a new quarantine batch, recording manifest
 // events and STAGE audit log lines.
@@ -101,11 +108,11 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.requireStateDir(); err != nil {
+		return nil, err
+	}
 	if len(paths) == 0 {
 		return []Entry{}, nil
-	}
-	if m.stateDir == "" {
-		return nil, errors.New("quarantine state directory is empty")
 	}
 
 	qRoot := m.QuarantineRoot()
@@ -260,6 +267,10 @@ func (m *Manager) List() ([]Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.requireStateDir(); err != nil {
+		return nil, err
+	}
+
 	order, byID, err := m.loadManifest()
 	if err != nil {
 		return nil, err
@@ -289,6 +300,10 @@ func (m *Manager) List() ([]Entry, error) {
 func (m *Manager) Restore(entryID string) (Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if err := m.requireStateDir(); err != nil {
+		return Entry{}, err
+	}
 
 	_, byID, err := m.loadManifest()
 	if err != nil {
@@ -372,6 +387,9 @@ func (m *Manager) Purge(entryIDs []string) ([]Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.requireStateDir(); err != nil {
+		return nil, err
+	}
 	if len(entryIDs) == 0 {
 		return []Entry{}, nil
 	}
@@ -432,6 +450,10 @@ func (m *Manager) Purge(entryIDs []string) ([]Entry, error) {
 }
 
 func (m *Manager) loadManifest() ([]string, map[string]Entry, error) {
+	if err := m.requireStateDir(); err != nil {
+		return nil, nil, err
+	}
+
 	byID := make(map[string]Entry)
 	order := make([]string, 0)
 

@@ -556,6 +556,54 @@ func TestRestoreRecreatesMissingParentDirectory(t *testing.T) {
 	}
 }
 
+func TestEmptyStateDirRejected(t *testing.T) {
+	homeDir := t.TempDir()
+	sampleFile := filepath.Join(homeDir, "dump.hprof")
+	if err := os.WriteFile(sampleFile, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("write sampleFile: %v", err)
+	}
+
+	assertEmptyStateErr := func(op, stateDir string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s with stateDir=%q returned nil error, want error", op, stateDir)
+			return
+		}
+		if errors.Is(err, ErrEntryNotFound) {
+			t.Errorf("%s with stateDir=%q returned ErrEntryNotFound (%v), want empty state directory error", op, stateDir, err)
+		}
+		if !strings.Contains(err.Error(), "state directory") {
+			t.Errorf("%s with stateDir=%q returned %q, want message mentioning state directory", op, stateDir, err.Error())
+		}
+	}
+
+	for _, stateDir := range []string{"", "   "} {
+		m := NewManager(stateDir, homeDir)
+
+		_, err := m.Stage([]string{sampleFile})
+		assertEmptyStateErr("Stage(non-empty)", stateDir, err)
+
+		_, err = m.Stage(nil)
+		assertEmptyStateErr("Stage(nil)", stateDir, err)
+
+		_, err = m.List()
+		assertEmptyStateErr("List()", stateDir, err)
+
+		_, err = m.Restore("any-id")
+		assertEmptyStateErr("Restore()", stateDir, err)
+
+		_, err = m.Purge([]string{"any-id"})
+		assertEmptyStateErr("Purge(non-empty)", stateDir, err)
+
+		_, err = m.Purge(nil)
+		assertEmptyStateErr("Purge(nil)", stateDir, err)
+	}
+
+	if _, err := os.Stat(sampleFile); err != nil {
+		t.Errorf("sampleFile should remain untouched: %v", err)
+	}
+}
+
 func TestRestoreAndPurgeUnknownEntry(t *testing.T) {
 	root := t.TempDir()
 	m := NewManager(filepath.Join(root, "state"), filepath.Join(root, "home"))
