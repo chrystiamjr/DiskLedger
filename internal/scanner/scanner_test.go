@@ -250,6 +250,9 @@ func TestOverviewPermissionDeniedDistinctFromTimeout(t *testing.T) {
 	if lockedObs.CanDrill {
 		t.Errorf("lockedDir canDrill = true, want false")
 	}
+	if lockedObs.Eligible || lockedObs.ActionMode != policy.ModeReadOnly {
+		t.Errorf("lockedDir policy = (%q, %v), want (%q, false)", lockedObs.ActionMode, lockedObs.Eligible, policy.ModeReadOnly)
+	}
 
 	partialObs, ok := byPath[partialRoot]
 	if !ok {
@@ -615,5 +618,134 @@ func TestDefaultMacRootsFiltersExistingNonSymlinks(t *testing.T) {
 	}
 	if has(yarnLink) {
 		t.Errorf("did not expect symlink %s in DefaultMacRoots", yarnLink)
+	}
+}
+
+func TestActionModeNormalizedForPermissionDeniedAndMissing(t *testing.T) {
+	home := t.TempDir()
+
+	// 1. Permission-denied observation on an otherwise quarantine-eligible cache dir
+	// must normalize ActionMode to ModeReadOnly (not ModeQuarantine).
+	cachePath := filepath.Join(home, ".cache", "locked-pkg")
+	deniedObs := buildObservation(cachePath, "directory", StatusPermissionDenied, nil, nil, 0, 0, "", "permission denied", home)
+	if deniedObs.Eligible {
+		t.Errorf("permission_denied eligible = true, want false")
+	}
+	if deniedObs.CanDrill {
+		t.Errorf("permission_denied canDrill = true, want false")
+	}
+	if deniedObs.ActionMode != policy.ModeReadOnly {
+		t.Errorf("permission_denied actionMode = %q, want %q", deniedObs.ActionMode, policy.ModeReadOnly)
+	}
+
+	// 2. Non-existent root in Overview must have CanDrill=false, Eligible=false, ActionMode=ModeReadOnly.
+	missingPath := filepath.Join(home, ".cache", "does-not-exist")
+	obs, err := Overview(context.Background(), []string{missingPath}, Options{
+		Workers: 1,
+		HomeDir: home,
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Overview error: %v", err)
+	}
+	if len(obs) != 1 {
+		t.Fatalf("len(obs) = %d, want 1", len(obs))
+	}
+	if obs[0].Status != StatusNotScanned {
+		t.Errorf("missing overview status = %q, want %q", obs[0].Status, StatusNotScanned)
+	}
+	if obs[0].CanDrill || obs[0].Eligible || obs[0].ActionMode != policy.ModeReadOnly {
+		t.Errorf("missing overview = (canDrill=%v, eligible=%v, actionMode=%q), want (false, false, %q)",
+			obs[0].CanDrill, obs[0].Eligible, obs[0].ActionMode, policy.ModeReadOnly)
+	}
+
+	// 3. Vanished child directory measured via measureDir + obsFromDirResult (InspectRoot worker path)
+	// must also clear CanDrill, Eligible, and normalize ActionMode to ModeReadOnly.
+	vanishedPath := filepath.Join(home, ".cache", "vanished-child")
+	ctx := context.Background()
+	res := measureDir(ctx, ctx, ctx, vanishedPath, nil)
+	if !res.missing {
+		t.Errorf("measureDir on vanished path: missing = false, want true")
+	}
+	vanishedObs := obsFromDirResult(vanishedPath, res, home)
+	if vanishedObs.Status != StatusNotScanned {
+		t.Errorf("vanished obs status = %q, want %q", vanishedObs.Status, StatusNotScanned)
+	}
+	if vanishedObs.CanDrill || vanishedObs.Eligible || vanishedObs.ActionMode != policy.ModeReadOnly {
+		t.Errorf("vanished obs = (canDrill=%v, eligible=%v, actionMode=%q), want (false, false, %q)",
+			vanishedObs.CanDrill, vanishedObs.Eligible, vanishedObs.ActionMode, policy.ModeReadOnly)
+	}
+}
+
+func TestScanDumpsSkipsArbitraryTopLevelSymlink(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real-dumps")
+	oldTime := time.Now().Add(-10 * 24 * time.Hour)
+	dumpPath := filepath.Join(realDir, "java_error_in_studio_99.hprof")
+	writeBytes(t, dumpPath, 2*1024*1024)
+	if err := os.Chtimes(dumpPath, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes dumpPath: %v", err)
+	}
+
+	// Arbitrary user symlink pointing to realDir must NOT be followed by ScanDumps.
+	userLink := filepath.Join(base, "symlink-scan-root")
+	if err := os.Symlink(realDir, userLink); err != nil {
+		t.Fatalf("symlink userLink: %v", err)
+	}
+
+	if isMacOSRootSymlink(userLink) {
+		t.Fatalf("isMacOSRootSymlink(%q) = true, want false", userLink)
+	}
+	if info, err := os.Lstat("/tmp"); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if !isMacOSRootSymlink("/tmp") {
+			t.Errorf("isMacOSRootSymlink(/tmp) = false, want true on macOS")
+		}
+	}
+
+	cfg := config.Config{
+		ScanFolders:  []string{userLink},
+		MinAgeDays:   7,
+		MinSizeMB:    1,
+		AppDetection: true,
+	}
+	obs, err := ScanDumps(context.Background(), cfg, base, nil)
+	if err != nil {
+		t.Fatalf("ScanDumps error: %v", err)
+	}
+	if len(obs) != 0 {
+		t.Errorf("ScanDumps followed arbitrary top-level symlink and returned %d items: %+v", len(obs), obs)
+	}
+}
+
+func TestMeasureDirPermissionDeniedNotMaskedByTimeout(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipping permission test when running as root")
+	}
+
+	base := t.TempDir()
+	lockedDir := filepath.Join(base, "tcc-locked")
+	if err := os.Mkdir(lockedDir, 0o700); err != nil {
+		t.Fatalf("mkdir lockedDir: %v", err)
+	}
+	if err := os.Chmod(lockedDir, 0o000); err != nil {
+		t.Fatalf("chmod 0000 lockedDir: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(lockedDir, 0o700)
+	})
+
+	parentCtx := context.Background()
+	budgetCtx, cancelBudget := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancelBudget()
+	areaCtx, cancelArea := context.WithTimeout(budgetCtx, 50*time.Millisecond)
+	defer cancelArea()
+
+	res := measureDir(parentCtx, budgetCtx, areaCtx, lockedDir, nil)
+	if res.status != StatusPermissionDenied {
+		t.Errorf("measureDir status = %q, want %q", res.status, StatusPermissionDenied)
+	}
+	obs := obsFromDirResult(lockedDir, res, base)
+	if obs.ActionMode != policy.ModeReadOnly || obs.Eligible || obs.CanDrill {
+		t.Errorf("lockedDir obs = (mode=%q, eligible=%v, canDrill=%v), want (%q, false, false)",
+			obs.ActionMode, obs.Eligible, obs.CanDrill, policy.ModeReadOnly)
 	}
 }

@@ -47,6 +47,7 @@ type dirMeasureResult struct {
 	detail         string
 	modTimeUnix    int64
 	kind           string
+	missing        bool
 }
 
 // DefaultMacRoots returns the preset macOS storage areas matching lib/diagnose.sh
@@ -539,11 +540,7 @@ func InspectRoot(
 						areaCtx, cancelArea := context.WithTimeout(budgetCtx, opts.Timeout)
 						res := measureDir(ctx, budgetCtx, areaCtx, dirPath, &rootDev)
 						cancelArea()
-						kind := res.kind
-						if kind == "" {
-							kind = "directory"
-						}
-						obs = buildObservation(dirPath, kind, res.status, res.allocatedBytes, nil, 0, res.modTimeUnix, "", res.detail, opts.HomeDir)
+						obs = obsFromDirResult(dirPath, res, opts.HomeDir)
 					}
 					emit(obs)
 				}
@@ -604,12 +601,14 @@ func ScanDumps(
 		}
 		cleanRoot := filepath.Clean(rawRoot)
 
-		// Top-level scan roots may be macOS system symlinks (e.g. /tmp -> private/tmp);
-		// resolve only the top-level root, never symlinks discovered during traversal.
+		// Resolve only macOS OS root symlinks (/tmp, /var, /etc -> private/*);
+		// skip arbitrary user-configured symlinks without following them.
 		resolvedRoot := cleanRoot
 		if info, err := os.Lstat(cleanRoot); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			if target, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-				resolvedRoot = target
+			if isMacOSRootSymlink(cleanRoot) {
+				resolvedRoot = "/private" + cleanRoot
+			} else {
+				continue
 			}
 		}
 
@@ -765,8 +764,7 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 				"Path does not exist.",
 				homeDir,
 			)
-			obs.CanDrill = false
-			obs.Eligible = false
+			markMissingObservation(&obs)
 			return obs
 		}
 		return buildObservation(
@@ -813,11 +811,7 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 		)
 	case "directory":
 		res := measureDir(parentCtx, budgetCtx, areaCtx, rootPath, nil)
-		kind := res.kind
-		if kind == "" {
-			kind = "directory"
-		}
-		return buildObservation(rootPath, kind, res.status, res.allocatedBytes, nil, 0, res.modTimeUnix, "", res.detail, homeDir)
+		return obsFromDirResult(rootPath, res, homeDir)
 	default:
 		return buildObservation(
 			rootPath,
@@ -855,9 +849,10 @@ func measureDir(
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return dirMeasureResult{
-				kind:   "directory",
-				status: StatusNotScanned,
-				detail: "Directory does not exist.",
+				kind:    "directory",
+				status:  StatusNotScanned,
+				detail:  "Directory does not exist.",
+				missing: true,
 			}
 		}
 		return dirMeasureResult{
@@ -886,10 +881,6 @@ func measureDir(
 	}
 
 	rootEntries, err := os.ReadDir(rootPath)
-	if areaCtx.Err() != nil {
-		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
-		return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
-	}
 	if err != nil {
 		if isPermissionErr(err) {
 			return dirMeasureResult{
@@ -899,12 +890,29 @@ func measureDir(
 				modTimeUnix: rootMeta.modTimeUnix,
 			}
 		}
+		if errors.Is(err, os.ErrNotExist) {
+			return dirMeasureResult{
+				kind:        "directory",
+				status:      StatusNotScanned,
+				detail:      "Directory does not exist.",
+				modTimeUnix: rootMeta.modTimeUnix,
+				missing:     true,
+			}
+		}
+		if areaCtx.Err() != nil {
+			st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
+			return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
+		}
 		return dirMeasureResult{
 			kind:        "directory",
 			status:      StatusPartial,
 			detail:      fmt.Sprintf("Cannot read directory: %v", err),
 			modTimeUnix: rootMeta.modTimeUnix,
 		}
+	}
+	if areaCtx.Err() != nil {
+		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
+		return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
 	}
 
 	rootDev := rootMeta.dev
@@ -1127,6 +1135,11 @@ func buildObservation(
 		status != StatusSkippedSymlink &&
 		status != StatusSkippedMount
 
+	actionMode := dec.Mode
+	if !eligible && actionMode == policy.ModeQuarantine {
+		actionMode = policy.ModeReadOnly
+	}
+
 	return Observation{
 		ID:             kind + ":" + cleanPath,
 		Path:           cleanPath,
@@ -1136,7 +1149,7 @@ func buildObservation(
 		Category:       cls.Category,
 		Risk:           cls.Risk,
 		ReviewPriority: cls.ReviewPriority,
-		ActionMode:     dec.Mode,
+		ActionMode:     actionMode,
 		Eligible:       eligible,
 		Hint:           cls.Hint,
 		GuidedCommand:  dec.GuidedCommand,
@@ -1148,6 +1161,38 @@ func buildObservation(
 		ModTimeUnix:    modTimeUnix,
 		CanDrill:       canDrill,
 	}
+}
+
+func obsFromDirResult(dirPath string, res dirMeasureResult, homeDir string) Observation {
+	kind := res.kind
+	if kind == "" {
+		kind = "directory"
+	}
+	obs := buildObservation(dirPath, kind, res.status, res.allocatedBytes, nil, 0, res.modTimeUnix, "", res.detail, homeDir)
+	if res.missing {
+		markMissingObservation(&obs)
+	}
+	return obs
+}
+
+func markMissingObservation(obs *Observation) {
+	obs.CanDrill = false
+	obs.Eligible = false
+	if obs.ActionMode == policy.ModeQuarantine {
+		obs.ActionMode = policy.ModeReadOnly
+	}
+}
+
+func isMacOSRootSymlink(path string) bool {
+	if path != "/var" && path != "/tmp" && path != "/etc" {
+		return false
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return false
+	}
+	expected := "private" + path
+	return target == expected || target == "/"+expected
 }
 
 func extractFileStat(info os.FileInfo) fileStat {
