@@ -7,6 +7,7 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
 ## Features
 
 - **Explicit Start Scan + Circular Progress UI:** Opens cleanly without auto-scanning; runs a unified read-only scan across selected storage groups + `.hprof` dumps with a live progress ring, active path readout, and cancel support that preserves partial results.
+- **Visual Risk Indicators & Color Legend:** Clickable **`? Cores`** popover at the top of the list explains blue (reversible quarantine), red (critical protected — e.g. `Docker.raw`, `.qcow2`, `/System`, `.git`, backups), and gray (protected/guided) bars, paired with explicit "do not delete" warnings and safe alternatives in the Inspector.
 - **Persistent Settings (`~/.config/diskledger/settings.json`):** Configure what to scan (category toggles + `.hprof`), where to scan (extra directories via native macOS folder picker + exclusions), scan limits (time budget, per-area timeout, overview depth `0`/`1`, minimum display size), and what counts as a "large file" (`largeFileMiB`). Seeds automatically from legacy `~/.config/heap-sweeper/config.conf` if present.
 - **Drill-down inspection:** Compact breadcrumbs, child directories + large files (`>= largeFileMiB`), dedicated timeout retry (`120s`), and Finder reveal.
 - **Backend safety policy (`internal/policy`):** Every path is classified into one of three action modes (`quarantine`, `guided`, or `readonly`) before display and re-evaluated before staging.
@@ -24,34 +25,37 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
   ```
   Ensure `$(go env GOPATH)/bin` (usually `~/go/bin`) is on your `PATH`.
 
-## Development
+## Installation
 
-Install frontend dependencies once:
-
-```bash
-cd frontend && pnpm install
-```
-
-Run the app in live-reload development mode:
+Clone the repository, install frontend dependencies, and build the native macOS `.app` bundle:
 
 ```bash
-wails dev
-```
-
-## Production Build
-
-Build the unsandboxed macOS `.app` bundle:
-
-```bash
+git clone https://github.com/chrystiamjr/DiskLedger.git
+cd DiskLedger
+cd frontend && pnpm install && cd ..
 wails build
 ```
 
-Output bundle: `build/bin/DiskLedger.app`.
+Launch directly or copy into `/Applications`:
+
+```bash
+open build/bin/DiskLedger.app
+# or install system-wide for your Mac:
+cp -R build/bin/DiskLedger.app /Applications/
+```
 
 If you have already run `cd frontend && pnpm build` and want to build offline without running `go mod tidy` or reinstalling frontend packages:
 
 ```bash
 wails build -m -nosyncgomod -s
+```
+
+## Development
+
+Run the app in live-reload development mode (after `cd frontend && pnpm install`):
+
+```bash
+wails dev
 ```
 
 ## Testing
@@ -104,7 +108,15 @@ CI runs these checks on `macos-latest` on every push and pull request. See `.git
 
 ## Configuration & State
 
-- **GUI Settings:** `~/.config/diskledger/settings.json` (respects `XDG_CONFIG_HOME`; edited via the **Configurações** tab)
+All scan preferences can be edited inside the app via the **Configurações** tab and are saved atomically to `~/.config/diskledger/settings.json` (respecting `XDG_CONFIG_HOME`):
+
+- **What to scan (`presets`):** toggles for Docker, Xcode Simulators, Applications, Build Caches, User Caches, Personal Folders, and JVM `.hprof` dumps
+- **Where to scan (`customRoots`, `dumpScanFolders`, `excludedPatterns`):** extra folders added via the native macOS picker, `.hprof` search paths, and excluded directory/file patterns
+- **Limits (`budgetSeconds`, `areaTimeoutSeconds`, `overviewDepth`, `maxChildren`, `minDisplayMiB`):** overall time budget, per-area timeout, depth (`0` = root, `1` = immediate children), child cap, and display filter
+- **Large files & dumps (`largeFileMiB`, `includeLargeFilesByDefault`, `dumpMinSizeMB`, `dumpMinAgeDays`, `appDetection`):** threshold for what counts as a large file and `.hprof` filtering rules
+
+Other paths used by DiskLedger:
+
 - **Legacy config fallback (read-only seed):** `~/.config/heap-sweeper/config.conf` (`scan_folders`, `min_age_days`, `min_size_mb`, `excluded_patterns`, `app_detection`)
 - **Quarantine root & manifest:** `~/.local/state/diskledger/quarantine/manifest.jsonl` (respects `XDG_STATE_HOME`)
 - **Daily audit log:** `~/.local/state/diskledger/cleanup-YYYY-MM-DD.log`
@@ -119,6 +131,20 @@ CI runs these checks on `macos-latest` on every push and pull request. See `.git
 - `internal/classify` — Storage area categorization, review priority, and JVM app detection heuristics
 - `internal/config` — `settings.json` atomic persistence and legacy `config.conf` parser
 - `frontend/` — Svelte 5 + TypeScript + Vite UI (`ScanHub`, `AreaList`, `Inspector`, `QuarantineView`, `SettingsView`)
+
+## Contributing
+
+Contributions are welcome. Before opening a pull request:
+
+1. **Preserve the safety boundary:** `internal/policy` is the single authority for eligibility (`quarantine`, `guided`, `readonly`). Never bypass `policy.EvaluateForStage`, never follow symlinks during scanning or staging, and keep guided commands strictly read-only.
+2. **Isolate filesystem tests:** Every test must operate inside `t.TempDir()` — never touch real user directories.
+3. **Run the full verification suite locally:**
+   ```bash
+   go vet ./...
+   go test -race -count=1 ./...
+   cd frontend && pnpm test -- --run && pnpm check && pnpm build
+   ```
+4. **Keep UI changes sober and macOS-native:** Follow the semantic tokens in `frontend/src/styles/tokens.css` (supporting both light and dark modes).
 
 ## License
 
