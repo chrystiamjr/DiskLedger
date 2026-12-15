@@ -6,6 +6,7 @@
     formatCategoryLabel,
     formatRiskLabel,
     formatStatusShort,
+    getCriticalWarning,
     isAttentionStatus
   } from "../lib/format";
   import type { Observation } from "../lib/types";
@@ -42,6 +43,8 @@
   let ageLabel = $derived(
     observation && observation.modTimeUnix > 0 ? formatAgeDays(observation.modTimeUnix) : ""
   );
+
+  let criticalWarning = $derived(observation ? getCriticalWarning(observation) : null);
 </script>
 
 <aside class="inspector" aria-label="Inspetor de área selecionada">
@@ -56,9 +59,14 @@
 
     <div class="insp-header">
       <h2 class="insp-title">{formatCategoryLabel(obs.category)}</h2>
-      {#if obs.app && obs.app !== "—"}
-        <span class="tag">{obs.app}</span>
-      {/if}
+      <div class="insp-badges">
+        {#if criticalWarning}
+          <span class="tag danger">Não apagar</span>
+        {/if}
+        {#if obs.app && obs.app !== "—"}
+          <span class="tag">{obs.app}</span>
+        {/if}
+      </div>
     </div>
 
     <div class="insp-path" title={obs.path}>{obs.path}</div>
@@ -80,7 +88,7 @@
 
       <div class="kv">
         <div class="kv-label">Risco</div>
-        <div class="kv-val">{formatRiskLabel(obs.risk)}</div>
+        <div class="kv-val" class:danger-val={criticalWarning != null}>{formatRiskLabel(obs.risk)}</div>
       </div>
 
       <div class="kv">
@@ -99,6 +107,16 @@
         {/if}
         {#if obs.status === "partial"}
           <span class="warn-val">Medição parcial (subitens bloqueados)</span>
+        {/if}
+      </div>
+    {/if}
+
+    {#if criticalWarning}
+      <div class="callout danger">
+        <div><strong>{criticalWarning.title}</strong></div>
+        <div class="callout-detail">{criticalWarning.reason}</div>
+        {#if criticalWarning.safeAlternative}
+          <div class="callout-detail"><strong>Alternativa segura:</strong> {criticalWarning.safeAlternative}</div>
         {/if}
       </div>
     {/if}
@@ -213,6 +231,13 @@
     gap: 8px;
   }
 
+  .insp-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .insp-title {
     font-size: 14px;
     font-weight: 600;
@@ -264,6 +289,10 @@
 
   .warn-val {
     color: var(--warn);
+  }
+
+  .danger-val {
+    color: var(--danger);
   }
 
   .meta-line {

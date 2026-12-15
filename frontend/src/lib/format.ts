@@ -361,3 +361,73 @@ export function filterByMinDisplayMiB(
   }
   return { visible, hiddenCount };
 }
+
+export interface CriticalWarning {
+  title: string;
+  reason: string;
+  safeAlternative?: string;
+}
+
+export function isCriticalProtected(obs: Observation): boolean {
+  if (obs.eligible) return false;
+  return (
+    obs.category === "virtual_disk" ||
+    obs.category === "system" ||
+    obs.category === "repository_metadata" ||
+    obs.category === "backups"
+  );
+}
+
+export function getCriticalWarning(obs: Observation): CriticalWarning | null {
+  if (!isCriticalProtected(obs)) return null;
+
+  const lowerPath = obs.path.toLowerCase();
+  if (
+    lowerPath.endsWith("/docker.raw") ||
+    lowerPath.includes("/com.docker.docker")
+  ) {
+    return {
+      title: "Disco virtual do Docker — não apague manualmente",
+      reason:
+        "Contém toda a imagem do disco virtual do Docker Desktop (imagens, containers, volumes e configurações internas). Remover este item manualmente apaga todo o seu ambiente local do Docker.",
+      safeAlternative:
+        "Inspecione o uso com `docker system df` e faça a limpeza pelo próprio Docker Desktop ou via CLI do Docker."
+    };
+  }
+
+  if (obs.category === "virtual_disk") {
+    return {
+      title: "Disco virtual — não apague manualmente",
+      reason:
+        "Este arquivo representa o disco inteiro de uma máquina virtual. Removê-lo diretamente destrói o sistema e os dados da VM.",
+      safeAlternative: "Gerencie ou exclua a VM pelo gerenciador de virtualização correspondente."
+    };
+  }
+
+  if (obs.category === "system") {
+    return {
+      title: "Área crítica do macOS — não remover",
+      reason:
+        "Armazena arquivos essenciais do sistema operacional ou memória virtual (swap/sleepimage). Alterar ou apagar pode corromper o sistema."
+    };
+  }
+
+  if (obs.category === "repository_metadata") {
+    return {
+      title: "Histórico Git (.git) — não remover",
+      reason:
+        "Guarda todo o histórico de commits, branches e objetos locais do repositório. Remover corrompe o controle de versão deste projeto."
+    };
+  }
+
+  if (obs.category === "backups") {
+    return {
+      title: "Backup protegido — não apague manualmente",
+      reason:
+        "Contém snapshots ou arquivos de backup. Apagar manualmente pode invalidar restaurações anteriores.",
+      safeAlternative: "Ajuste a retenção ou apague snapshots antigos pelo próprio app de backup."
+    };
+  }
+
+  return null;
+}

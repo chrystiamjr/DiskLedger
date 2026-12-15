@@ -186,6 +186,13 @@ body {
   border-color: transparent;
 }
 
+.tag.danger {
+  color: var(--danger);
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  font-weight: 500;
+}
+
 .callout {
   font-size: 12px;
   padding: 10px 11px;

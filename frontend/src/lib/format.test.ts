@@ -14,7 +14,9 @@ import {
   toggleNonOverlappingPath,
   pruneOverlappingPaths,
   breadcrumbLabel,
-  filterByMinDisplayMiB
+  filterByMinDisplayMiB,
+  isCriticalProtected,
+  getCriticalWarning
 } from "./format";
 import type { Observation } from "./types";
 
@@ -289,5 +291,47 @@ describe("filterByMinDisplayMiB", () => {
     expect(res.visible.map((x) => x.path)).toEqual(["/b"]);
     expect(res.hiddenCount).toBe(1);
     expect(filterByMinDisplayMiB([small, big], 0).hiddenCount).toBe(0);
+  });
+});
+
+describe("isCriticalProtected and getCriticalWarning", () => {
+  it("flags Docker.raw and Docker container as critical with explicit explanation", () => {
+    const dockerRaw = makeObs({
+      path: "/Users/alice/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+      kind: "file",
+      category: "virtual_disk",
+      risk: "high",
+      actionMode: "guided",
+      eligible: false,
+      canDrill: false
+    });
+    expect(isCriticalProtected(dockerRaw)).toBe(true);
+    const warn = getCriticalWarning(dockerRaw);
+    expect(warn?.title).toContain("Docker");
+    expect(warn?.reason).toContain("disco virtual");
+    expect(warn?.safeAlternative).toContain("docker system df");
+  });
+
+  it("flags system, .git, backups, and qcow2 as critical while ignoring eligible caches and apps", () => {
+    const sys = makeObs({ path: "/System", category: "system", actionMode: "readonly", eligible: false });
+    const git = makeObs({ path: "/Users/alice/repo/.git", category: "repository_metadata", actionMode: "readonly", eligible: false });
+    const bkp = makeObs({ path: "/Users/alice/Backups", category: "backups", actionMode: "readonly", eligible: false });
+    const vm = makeObs({ path: "/Users/alice/vm/disk.qcow2", category: "virtual_disk", actionMode: "readonly", eligible: false });
+    const cache = makeObs({ path: "/Users/alice/.gradle/caches", category: "cache_location", actionMode: "quarantine", eligible: true });
+    const apps = makeObs({ path: "/Applications", category: "applications", actionMode: "guided", eligible: false });
+
+    expect(isCriticalProtected(sys)).toBe(true);
+    expect(getCriticalWarning(sys)?.title).toContain("macOS");
+    expect(isCriticalProtected(git)).toBe(true);
+    expect(getCriticalWarning(git)?.title).toContain("Git");
+    expect(isCriticalProtected(bkp)).toBe(true);
+    expect(getCriticalWarning(bkp)?.title).toContain("Backup");
+    expect(isCriticalProtected(vm)).toBe(true);
+    expect(getCriticalWarning(vm)?.title).toContain("Disco virtual");
+
+    expect(isCriticalProtected(cache)).toBe(false);
+    expect(getCriticalWarning(cache)).toBeNull();
+    expect(isCriticalProtected(apps)).toBe(false);
+    expect(getCriticalWarning(apps)).toBeNull();
   });
 });

@@ -6,6 +6,7 @@
     formatBinaryBytes,
     formatElapsed,
     formatStatusShort,
+    isCriticalProtected,
     pruneOverlappingPaths,
     shortenHomePath,
     splitObservations
@@ -63,6 +64,22 @@
   }: Props = $props();
 
   let showAllBelowMin = $state(false);
+  let showLegend = $state(false);
+  let legendAnchorEl = $state<HTMLDivElement | null>(null);
+
+  function handleWindowClick(event: MouseEvent) {
+    if (!showLegend) return;
+    if (legendAnchorEl && event.target instanceof Node && legendAnchorEl.contains(event.target)) {
+      return;
+    }
+    showLegend = false;
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (showLegend && event.key === "Escape") {
+      showLegend = false;
+    }
+  }
   let grouped = $derived(splitObservations(observations));
   let filteredMeasured = $derived(
     showAllBelowMin
@@ -164,6 +181,8 @@
   }
 </script>
 
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
+
 <div class="area-shell">
   <div class="subbar">
     <div class="breadcrumbs">
@@ -245,6 +264,48 @@
           · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>ocultar &lt; {minDisplayMiB} MiB</button>
         {/if}
       </span>
+
+      <div class="legend-anchor" bind:this={legendAnchorEl}>
+        <button
+          type="button"
+          class="legend-btn"
+          aria-expanded={showLegend}
+          aria-haspopup="dialog"
+          aria-label="Entender cores das barras e tags de risco"
+          title="Entender cores das barras e tags de risco"
+          onclick={() => (showLegend = !showLegend)}
+        >
+          <span class="legend-icon" aria-hidden="true">?</span>
+          <span>Cores</span>
+        </button>
+
+        {#if showLegend}
+          <div class="legend-popover" role="dialog" aria-label="Significado das cores e tags">
+            <div class="legend-title">O que cada cor indica</div>
+            <div class="legend-item">
+              <span class="legend-swatch blue" aria-hidden="true"></span>
+              <div>
+                <strong>Azul · Quarentena reversível</strong>
+                <p>Caches técnicos, dumps .hprof ou arquivos elegíveis. Podem ir para a Quarentena com restauração.</p>
+              </div>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch red" aria-hidden="true"></span>
+              <div>
+                <strong>Vermelho · Crítico (não apagar)</strong>
+                <p>Discos virtuais (ex.: Docker.raw), sistema, .git e backups. Apagar manualmente pode destruir dados ou quebrar apps.</p>
+              </div>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch gray" aria-hidden="true"></span>
+              <div>
+                <strong>Cinza · Protegido / Guiado</strong>
+                <p>Apps, simuladores e pastas pessoais. Somente leitura aqui ou limpeza guiada na ferramenta externa.</p>
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 
@@ -301,6 +362,7 @@
       {#each measured as obs (obs.path)}
         {@const pct = barWidth(obs)}
         {@const isSelected = selectedPath === obs.path}
+        {@const critical = isCriticalProtected(obs)}
         <div
           class="row"
           class:selected={isSelected}
@@ -331,7 +393,8 @@
               <div class="bar-track" aria-hidden="true">
                 <div
                   class="bar-fill"
-                  class:muted={obs.actionMode !== "quarantine" || !obs.eligible}
+                  class:critical
+                  class:muted={!critical && (obs.actionMode !== "quarantine" || !obs.eligible)}
                   style:width={`${pct}%`}
                 ></div>
               </div>
@@ -340,6 +403,9 @@
 
           <div class="row-action">
             {#if obs.canDrill}
+              {#if critical}
+                <span class="tag danger" title="Área crítica — clique na linha para ver o motivo">Crítico</span>
+              {/if}
               <button
                 type="button"
                 class="btn btn-subtle"
@@ -350,6 +416,8 @@
               >
                 Abrir
               </button>
+            {:else if critical}
+              <span class="tag danger" title="Não apagar manualmente — clique para ver o motivo">Não apagar</span>
             {:else if obs.actionMode === "quarantine" && obs.eligible}
               <span class="tag safe">Reversível</span>
             {:else if obs.actionMode === "guided"}
@@ -514,6 +582,108 @@
     white-space: nowrap;
   }
 
+  .legend-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .legend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px 2px 5px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .legend-btn:hover {
+    color: var(--text-primary);
+    background: var(--row-hover);
+  }
+
+  .legend-icon {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .legend-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 312px;
+    padding: 12px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    text-align: left;
+  }
+
+  .legend-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .legend-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .legend-item strong {
+    display: block;
+    font-size: 11.5px;
+    color: var(--text-primary);
+    margin-bottom: 2px;
+  }
+
+  .legend-item p {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+  }
+
+  .legend-swatch {
+    width: 16px;
+    height: 5px;
+    border-radius: 3px;
+    margin-top: 5px;
+    flex-shrink: 0;
+  }
+
+  .legend-swatch.blue {
+    background: var(--accent);
+  }
+
+  .legend-swatch.red {
+    background: var(--danger);
+  }
+
+  .legend-swatch.gray {
+    background: var(--text-tertiary);
+  }
+
   .large-files-toggle {
     display: inline-flex;
     align-items: center;
@@ -536,7 +706,7 @@
 
   .list-header {
     display: grid;
-    grid-template-columns: 24px 92px minmax(0, 1fr) 122px;
+    grid-template-columns: 24px 92px minmax(0, 1fr) 144px;
     gap: 10px;
     padding: 7px 14px;
     font-size: 11px;
@@ -559,7 +729,7 @@
 
   .row {
     display: grid;
-    grid-template-columns: 24px 92px minmax(0, 1fr) 122px;
+    grid-template-columns: 24px 92px minmax(0, 1fr) 144px;
     gap: 10px;
     align-items: center;
     padding: 9px 14px;
@@ -635,6 +805,10 @@
 
   .bar-fill.muted {
     background: var(--text-tertiary);
+  }
+
+  .bar-fill.critical {
+    background: var(--danger);
   }
 
   .row-action {
