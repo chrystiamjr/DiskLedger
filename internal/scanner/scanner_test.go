@@ -749,3 +749,49 @@ func TestMeasureDirPermissionDeniedNotMaskedByTimeout(t *testing.T) {
 			obs.ActionMode, obs.Eligible, obs.CanDrill, policy.ModeReadOnly)
 	}
 }
+
+func TestScanDumpsExcludesStateDirAndQuarantine(t *testing.T) {
+	home := t.TempDir()
+	oldTime := time.Now().Add(-10 * 24 * time.Hour)
+	const twoMiB = 2 * 1024 * 1024
+
+	// Active dump outside stateDir -> MUST be returned.
+	activeDump := filepath.Join(home, "java_error_in_studio_active.hprof")
+	writeBytes(t, activeDump, twoMiB)
+	if err := os.Chtimes(activeDump, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes activeDump: %v", err)
+	}
+
+	// Already-quarantined dump inside default ~/.local/state/heap-sweeper/quarantine/... -> MUST be skipped.
+	defaultQuarantined := filepath.Join(home, ".local", "state", "heap-sweeper", "quarantine", "batch-1", "abc-java_error_in_idea.hprof")
+	writeBytes(t, defaultQuarantined, twoMiB)
+	if err := os.Chtimes(defaultQuarantined, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes defaultQuarantined: %v", err)
+	}
+
+	// Already-quarantined dump inside custom excluded stateDir -> MUST be skipped.
+	customStateDir := filepath.Join(home, "custom-state")
+	customQuarantined := filepath.Join(customStateDir, "quarantine", "batch-2", "def-java_pid99.hprof")
+	writeBytes(t, customQuarantined, twoMiB)
+	if err := os.Chtimes(customQuarantined, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes customQuarantined: %v", err)
+	}
+
+	cfg := config.Config{
+		ScanFolders:  []string{home},
+		MinAgeDays:   7,
+		MinSizeMB:    1,
+		AppDetection: true,
+	}
+
+	obs, err := ScanDumps(context.Background(), cfg, home, nil, customStateDir)
+	if err != nil {
+		t.Fatalf("ScanDumps error: %v", err)
+	}
+	if len(obs) != 1 {
+		t.Fatalf("len(obs) = %d, want 1; got %+v", len(obs), obs)
+	}
+	if obs[0].Path != activeDump {
+		t.Errorf("obs[0].Path = %q, want %q", obs[0].Path, activeDump)
+	}
+}

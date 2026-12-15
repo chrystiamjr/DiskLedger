@@ -54,6 +54,13 @@ func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
 			wantGuidedCmd: "",
 		},
 		{
+			name:          "system var vm symlink alias sleepimage",
+			path:          "/var/vm/sleepimage",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
 			name:          "system library caches",
 			path:          "/Library/Caches",
 			kind:          "directory",
@@ -138,8 +145,23 @@ func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
 			wantGuidedCmd: "",
 		},
 		{
+			name:          "top-level user .local directory",
+			path:          home + "/.local",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
 			name:           "Docker container directory",
 			path:           home + "/Library/Containers/com.docker.docker",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "docker system df",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "Docker .app path does not leak open /Applications",
+			path:           home + "/Downloads/com.docker.docker-cache/Helper.app",
 			kind:           "directory",
 			wantMode:       ModeGuided,
 			wantGuidedCmd:  "docker system df",
@@ -177,8 +199,24 @@ func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
 			wantNonEmptyGC: true,
 		},
 		{
+			name:           "CoreSimulator .app path does not leak open /Applications",
+			path:           home + "/Downloads/CoreSimulator-old/SimHost.app",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl list devices unavailable",
+			wantNonEmptyGC: true,
+		},
+		{
 			name:           "system CoreSimulator",
 			path:           "/Library/Developer/CoreSimulator",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl runtime list",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "system CoreSimulator .app path uses runtime list",
+			path:           "/Library/Developer/CoreSimulator/Runtimes/iOS.app",
 			kind:           "directory",
 			wantMode:       ModeGuided,
 			wantGuidedCmd:  "xcrun simctl runtime list",
@@ -201,6 +239,13 @@ func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
 		{
 			name:          "Backups directory",
 			path:          home + "/Backups/2026-01",
+			kind:          "directory",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "uppercase BACKUPS directory",
+			path:          home + "/BACKUPS/2026-02",
 			kind:          "directory",
 			wantMode:      ModeGuided,
 			wantGuidedCmd: "",
@@ -340,6 +385,11 @@ func TestEvaluateAllowsEligibleCachesDumpsAndDrilledFiles(t *testing.T) {
 			name: "JetBrains hprof dump",
 			path: home + "/Library/Logs/JetBrains/java_error_in_idea.hprof",
 			kind: "file",
+		},
+		{
+			name: "drilled child inside .local",
+			path: home + "/.local/share/old-tool",
+			kind: "directory",
 		},
 	}
 

@@ -110,6 +110,14 @@ func TestClassifyKnownPaths(t *testing.T) {
 			wantGuided:   "",
 		},
 		{
+			name:         "system var vm alias",
+			path:         "/var/vm/sleepimage",
+			wantCat:      System,
+			wantRisk:     RiskHigh,
+			wantPriority: 2,
+			wantGuided:   "",
+		},
+		{
 			name:         "git metadata",
 			path:         "/Users/a/proj/.git",
 			wantCat:      RepositoryMetadata,

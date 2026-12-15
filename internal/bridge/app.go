@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -77,11 +78,12 @@ type App struct {
 	mu           sync.Mutex
 	transitionMu sync.Mutex
 
-	ctx          context.Context
-	emitter      Emitter
-	activeCancel context.CancelFunc
-	activeDone   chan struct{}
-	scanSeq      uint64
+	ctx              context.Context
+	emitter          Emitter
+	activeCancel     context.CancelFunc
+	activeDone       chan struct{}
+	activeSuppressed *atomic.Bool
+	scanSeq          uint64
 
 	homeDir        string
 	stateDir       string
@@ -179,7 +181,7 @@ func (a *App) Startup(ctx context.Context) {
 func (a *App) Shutdown(_ context.Context) {
 	a.transitionMu.Lock()
 	defer a.transitionMu.Unlock()
-	a.cancelAndWait()
+	a.cancelAndWait(true)
 }
 
 // GetVolumeInfo returns capacity metrics for the volume hosting the user's home directory.
@@ -334,6 +336,10 @@ func (a *App) ScanDumps() error {
 			CurrentPath: "",
 			ElapsedMs:   0,
 		})
+		var excludedPaths []string
+		if a.stateDir != "" {
+			excludedPaths = append(excludedPaths, a.stateDir)
+		}
 		found := 0
 		obs, err := scanner.ScanDumps(ctx, cfg, a.homeDir, func(item scanner.Observation) {
 			found++
@@ -344,7 +350,7 @@ func (a *App) ScanDumps() error {
 				CurrentPath: item.Path,
 				ElapsedMs:   time.Since(start).Milliseconds(),
 			})
-		})
+		}, excludedPaths...)
 		return len(obs), err
 	})
 }
@@ -372,10 +378,10 @@ func (a *App) StageToQuarantine(paths []string) ([]quarantine.Entry, error) {
 }
 
 // RestoreFromQuarantine moves a staged item back to its original path without overwriting,
-// emitting "quarantine:updated" on success.
+// emitting "quarantine:updated" whenever the entry transitioned to restored.
 func (a *App) RestoreFromQuarantine(entryID string) (quarantine.Entry, error) {
 	entry, err := a.quarantine.Restore(entryID)
-	if err == nil {
+	if err == nil || entry.Status == quarantine.StatusRestored {
 		a.emitQuarantineUpdated()
 	}
 	return entry, err
@@ -391,12 +397,15 @@ func (a *App) PurgeQuarantine(entryIDs []string) ([]quarantine.Entry, error) {
 	return purged, err
 }
 
-// RevealInFinder validates that path exists via os.Lstat and opens it in macOS Finder.
+// RevealInFinder validates that path is absolute and exists via os.Lstat, then opens it in macOS Finder.
 func (a *App) RevealInFinder(path string) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("path is required")
 	}
 	cleanPath := filepath.Clean(path)
+	if !filepath.IsAbs(cleanPath) {
+		return fmt.Errorf("reveal in finder %q: path must be absolute", cleanPath)
+	}
 	if _, err := os.Lstat(cleanPath); err != nil {
 		return fmt.Errorf("reveal in finder %q: %w", cleanPath, err)
 	}
@@ -411,7 +420,7 @@ func (a *App) beginScan(
 	a.transitionMu.Lock()
 	defer a.transitionMu.Unlock()
 
-	a.cancelAndWait()
+	a.cancelAndWait(true)
 
 	a.mu.Lock()
 	a.scanSeq++
@@ -422,8 +431,10 @@ func (a *App) beginScan(
 	}
 	scanCtx, cancel := context.WithCancel(baseCtx)
 	done := make(chan struct{})
+	suppressed := &atomic.Bool{}
 	a.activeCancel = cancel
 	a.activeDone = done
+	a.activeSuppressed = suppressed
 	a.mu.Unlock()
 
 	go func() {
@@ -434,6 +445,7 @@ func (a *App) beginScan(
 			if a.activeDone == done {
 				a.activeCancel = nil
 				a.activeDone = nil
+				a.activeSuppressed = nil
 			}
 			a.mu.Unlock()
 			close(done)
@@ -442,9 +454,15 @@ func (a *App) beginScan(
 		count, err := run(
 			scanCtx,
 			func(obs scanner.Observation) {
+				if suppressed.Load() {
+					return
+				}
 				a.emit(EventScanObservation, obs)
 			},
 			func(prog scanner.ProgressEvent) {
+				if suppressed.Load() {
+					return
+				}
 				a.emit(EventScanProgress, prog)
 			},
 		)
@@ -467,12 +485,16 @@ func (a *App) beginScan(
 	return nil
 }
 
-func (a *App) cancelAndWait() {
+func (a *App) cancelAndWait(suppressEmissions bool) {
 	a.mu.Lock()
 	cancel := a.activeCancel
 	done := a.activeDone
+	suppressed := a.activeSuppressed
 	a.mu.Unlock()
 
+	if suppressEmissions && suppressed != nil {
+		suppressed.Store(true)
+	}
 	if cancel != nil {
 		cancel()
 	}

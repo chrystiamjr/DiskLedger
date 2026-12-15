@@ -34,6 +34,7 @@ const (
 var protectedSystemPrefixes = []string{
 	"/System",
 	"/private/var/vm",
+	"/var/vm",
 	"/proc",
 	"/sys",
 	"/dev",
@@ -49,6 +50,7 @@ var protectedTopLevelHomeDirs = []string{
 	"Workspace",
 	"Library",
 	"Library/Caches",
+	".local",
 }
 
 // Evaluate performs a fast metadata/path-only safety check for UI display.
@@ -91,21 +93,13 @@ func Evaluate(path, kind, homeDir string) Decision {
 
 	// External-tool-managed areas: block direct quarantine and offer guided inspection.
 	if hasDockerMarker(segments) {
-		cmd := cls.GuidedCommand
-		if cmd == "" {
-			cmd = "docker system df"
-		}
-		return denyGuided("Docker data must be managed in Docker", cmd)
+		return denyGuided("Docker data must be managed in Docker", "docker system df")
 	}
 	if hasQcow2Marker(segments) {
 		return denyGuided("virtual disk image (.qcow2) must be managed in its VM tool", "")
 	}
 	if hasCoreSimulatorMarker(segments) || cls.Category == classify.Simulators {
-		cmd := cls.GuidedCommand
-		if cmd == "" {
-			cmd = simctlGuidedCommand(cleanPath)
-		}
-		return denyGuided("Xcode CoreSimulator data must be managed with Xcode or simctl", cmd)
+		return denyGuided("Xcode CoreSimulator data must be managed with Xcode or simctl", simctlGuidedCommand(cleanPath))
 	}
 	if hasBackupMarker(segments) || cls.Category == classify.Backups {
 		return denyGuided("backup data must be managed in its backup tool", "")
@@ -118,11 +112,7 @@ func Evaluate(path, kind, homeDir string) Decision {
 
 	// Applications are guided-only.
 	if hasPrefixDir(cleanPath, "/Applications") || cls.Category == classify.Applications {
-		cmd := cls.GuidedCommand
-		if cmd == "" {
-			cmd = "open /Applications"
-		}
-		return denyGuided("applications must be managed outside quarantine", cmd)
+		return denyGuided("applications must be managed outside quarantine", "open /Applications")
 	}
 
 	// Top-level user roots cannot be quarantined as whole directories.
@@ -310,8 +300,7 @@ func hasCoreSimulatorMarker(segments []string) bool {
 func hasBackupMarker(segments []string) bool {
 	for _, seg := range segments {
 		lower := strings.ToLower(seg)
-		if strings.HasPrefix(seg, "Backups") ||
-			strings.HasPrefix(seg, "backups") ||
+		if strings.HasPrefix(lower, "backups") ||
 			strings.HasSuffix(lower, ".backupbundle") ||
 			strings.HasSuffix(lower, ".sparsebundle") {
 			return true

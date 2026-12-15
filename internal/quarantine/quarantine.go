@@ -365,12 +365,12 @@ func (m *Manager) Restore(entryID string) (Entry, error) {
 		return Entry{}, fmt.Errorf("record restore manifest event for %s: %w", entry.ID, err)
 	}
 
+	removeEmptyBatchDir(filepath.Dir(resolvedQuarantined), resolvedRoot)
+
 	now := m.now()
 	if err := m.appendAuditLog(now, "RESTORE", entry.OriginalPath, entry.AllocatedBytes, entry.Category); err != nil {
 		return entry, fmt.Errorf("append restore audit log for %s: %w", entry.ID, err)
 	}
-
-	removeEmptyBatchDir(filepath.Dir(resolvedQuarantined), resolvedRoot)
 
 	return entry, nil
 }
@@ -438,11 +438,12 @@ func (m *Manager) Purge(entryIDs []string) ([]Entry, error) {
 			return purged, fmt.Errorf("record purge manifest event for %s: %w", entry.ID, err)
 		}
 
+		removeEmptyBatchDir(filepath.Dir(tgt.resolvedPath), tgt.resolvedRoot)
+
 		if err := m.appendAuditLog(now, "PURGE", entry.OriginalPath, entry.AllocatedBytes, entry.Category); err != nil {
 			return append(purged, entry), fmt.Errorf("append purge audit log for %s: %w", entry.ID, err)
 		}
 
-		removeEmptyBatchDir(filepath.Dir(tgt.resolvedPath), tgt.resolvedRoot)
 		purged = append(purged, entry)
 	}
 

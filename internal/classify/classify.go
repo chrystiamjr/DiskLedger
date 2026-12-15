@@ -53,6 +53,7 @@ var personalSubdirs = []string{
 
 var systemPrefixes = []string{
 	"/private/var/vm",
+	"/var/vm",
 	"/System",
 	"/proc",
 	"/sys",

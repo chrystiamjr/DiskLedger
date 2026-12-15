@@ -26,6 +26,12 @@
     toggleNonOverlappingPath,
     upsertAndSortObservations
   } from "./lib/format";
+  import {
+    createRetryOrigin,
+    resolveRetryObservationTarget,
+    shouldCancelOnNavigateOverview,
+    type RetryOrigin
+  } from "./lib/scanState";
   import type {
     ActiveTab,
     Observation,
@@ -63,6 +69,7 @@
   let userCancelled = $state(false);
   let progress = $state<ProgressEvent | null>(null);
   let retryingPath = $state<string | null>(null);
+  let retryOrigin = $state<RetryOrigin | null>(null);
 
   let quarantineEntries = $state<QuarantineEntry[]>([]);
   let stagingBusy = $state(false);
@@ -145,12 +152,15 @@
   async function startOverviewScan() {
     const prevMode = activeScanMode;
     const prevRoot = activeScanRoot;
+    const prevRetryingPath = retryingPath;
+    const prevRetryOrigin = retryOrigin;
     drillStack = [];
     checkedPaths = new Set();
     selectedPath = null;
     overviewObservations = [];
     progress = null;
     retryingPath = null;
+    retryOrigin = null;
     userCancelled = false;
     activeScanMode = "overview";
     activeScanRoot = "";
@@ -164,22 +174,36 @@
         isScanning = false;
         activeScanMode = null;
         activeScanRoot = "";
+        retryingPath = null;
+        retryOrigin = null;
       } else {
         activeScanMode = prevMode;
         activeScanRoot = prevRoot;
+        retryingPath = prevRetryingPath;
+        retryOrigin = prevRetryOrigin;
       }
       showToast(`Erro ao iniciar diagnóstico: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  async function startInspectScan(rootPath: string) {
+  async function startInspectScan(rootPath: string, nextDrillStack?: string[]) {
     const prevMode = activeScanMode;
     const prevRoot = activeScanRoot;
+    const prevRetryingPath = retryingPath;
+    const prevRetryOrigin = retryOrigin;
+    const prevDrillStack = drillStack;
+    const prevInspectObservations = inspectObservations;
+    const prevSelectedPath = selectedPath;
+    const prevCheckedPaths = checkedPaths;
+    if (nextDrillStack) {
+      drillStack = nextDrillStack;
+    }
     checkedPaths = new Set();
     selectedPath = null;
     inspectObservations = [];
     progress = null;
     retryingPath = null;
+    retryOrigin = null;
     userCancelled = false;
     activeScanMode = "inspect";
     activeScanRoot = rootPath;
@@ -188,14 +212,22 @@
     try {
       await InspectRoot(rootPath, includeLargeFiles, minFileMiB, DEFAULT_INSPECT_BUDGET);
     } catch (err) {
+      drillStack = prevDrillStack;
+      inspectObservations = prevInspectObservations;
+      selectedPath = prevSelectedPath;
+      checkedPaths = prevCheckedPaths;
       inFlightScans = Math.max(0, inFlightScans - 1);
       if (inFlightScans === 0) {
         isScanning = false;
         activeScanMode = null;
         activeScanRoot = "";
+        retryingPath = null;
+        retryOrigin = null;
       } else {
         activeScanMode = prevMode;
         activeScanRoot = prevRoot;
+        retryingPath = prevRetryingPath;
+        retryOrigin = prevRetryOrigin;
       }
       showToast(`Erro ao inspecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -204,12 +236,15 @@
   async function startDumpsScan() {
     const prevMode = activeScanMode;
     const prevRoot = activeScanRoot;
+    const prevRetryingPath = retryingPath;
+    const prevRetryOrigin = retryOrigin;
     checkedPaths = new Set();
     selectedPath = null;
     dumpsObservations = [];
     dumpsScannedOnce = true;
     progress = null;
     retryingPath = null;
+    retryOrigin = null;
     userCancelled = false;
     activeScanMode = "dumps";
     activeScanRoot = "";
@@ -223,9 +258,13 @@
         isScanning = false;
         activeScanMode = null;
         activeScanRoot = "";
+        retryingPath = null;
+        retryOrigin = null;
       } else {
         activeScanMode = prevMode;
         activeScanRoot = prevRoot;
+        retryingPath = prevRetryingPath;
+        retryOrigin = prevRetryOrigin;
       }
       showToast(`Erro ao procurar dumps: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -234,7 +273,10 @@
   async function handleRetryArea(path: string, budgetSeconds: number) {
     const prevMode = activeScanMode;
     const prevRoot = activeScanRoot;
+    const prevRetryingPath = retryingPath;
+    const prevRetryOrigin = retryOrigin;
     retryingPath = path;
+    retryOrigin = createRetryOrigin(drillStack);
     progress = null;
     userCancelled = false;
     activeScanMode = "retry";
@@ -249,11 +291,14 @@
         isScanning = false;
         activeScanMode = null;
         activeScanRoot = "";
+        retryingPath = null;
+        retryOrigin = null;
       } else {
         activeScanMode = prevMode;
         activeScanRoot = prevRoot;
+        retryingPath = prevRetryingPath;
+        retryOrigin = prevRetryOrigin;
       }
-      retryingPath = null;
       showToast(`Erro ao retomar área: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -305,15 +350,14 @@
   }
 
   function handleDrill(path: string) {
-    if (drillStack[drillStack.length - 1] !== path) {
-      drillStack = [...drillStack, path];
-    }
-    void startInspectScan(path);
+    const nextStack =
+      drillStack[drillStack.length - 1] !== path ? [...drillStack, path] : drillStack;
+    void startInspectScan(path, nextStack);
   }
 
   async function handleNavigateBreadcrumb(index: number | null) {
     if (index === null) {
-      if (isScanning && activeScanMode === "inspect") {
+      if (shouldCancelOnNavigateOverview(isScanning, activeScanMode)) {
         await handleCancelScan(true);
       }
       drillStack = [];
@@ -323,8 +367,7 @@
     }
     const target = drillStack[index];
     if (!target) return;
-    drillStack = drillStack.slice(0, index + 1);
-    void startInspectScan(target);
+    void startInspectScan(target, drillStack.slice(0, index + 1));
   }
 
   function handleToggleLargeFiles(enabled: boolean) {
@@ -489,7 +532,7 @@
               selectedPath = dumpsObservations[0]?.path ?? null;
             }
           } else if (activeScanMode === "inspect") {
-            const currentRoot = drillStack[drillStack.length - 1];
+            const currentRoot = activeScanRoot || drillStack[drillStack.length - 1];
             if (
               currentRoot &&
               obs.path !== currentRoot &&
@@ -502,16 +545,16 @@
               selectedPath = inspectObservations[0]?.path ?? null;
             }
           } else if (activeScanMode === "retry") {
-            if (retryingPath && obs.path !== retryingPath) {
-              return;
-            }
-            if (drillStack.length > 0) {
+            const target = resolveRetryObservationTarget(
+              retryOrigin,
+              retryingPath,
+              obs.path,
+              drillStack
+            );
+            if (target === "inspect") {
               inspectObservations = upsertAndSortObservations(inspectObservations, obs);
-            } else {
+            } else if (target === "overview") {
               overviewObservations = upsertAndSortObservations(overviewObservations, obs);
-            }
-            if (retryingPath === obs.path) {
-              retryingPath = null;
             }
           } else if (activeScanMode === "overview") {
             overviewObservations = upsertAndSortObservations(overviewObservations, obs);
@@ -548,6 +591,7 @@
           userCancelled = false;
           isScanning = false;
           retryingPath = null;
+          retryOrigin = null;
           activeScanMode = null;
           activeScanRoot = "";
 

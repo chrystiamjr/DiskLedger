@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,7 +170,7 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 	}
 
 	// Verify CancelScan stops an active scan cleanly without deadlocking even when
-	// invoked from inside an event callback.
+	// invoked from inside an event callback, while preserving user-cancelled observations.
 	manyRoots := make([]string, 0, 40)
 	for i := 0; i < 40; i++ {
 		dir := filepath.Join(homeDir, "bulk", fmt.Sprintf("area-%02d", i))
@@ -207,6 +209,18 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 	if !cancelDone.Cancelled {
 		t.Fatalf("expected scan:done Cancelled=true after CancelScan, got %+v", cancelDone)
 	}
+	var sawCancelledObs bool
+	for _, ev := range cancelEm.snapshot() {
+		if ev.name == EventScanObservation {
+			obs := ev.data.(scanner.Observation)
+			if obs.Status == scanner.StatusCancelled {
+				sawCancelledObs = true
+			}
+		}
+	}
+	if !sawCancelledObs {
+		t.Fatalf("expected user-initiated CancelScan to preserve cancelled observation emissions")
+	}
 }
 
 func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
@@ -228,11 +242,24 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 
 	em := newFakeEmitter()
 	firstObs := make(chan struct{}, 1)
-	em.onEmit = func(event string, _ any) {
+	var replaced atomic.Bool
+	var leakedAfterReplace atomic.Int32
+	em.onEmit = func(event string, data any) {
 		if event == EventScanObservation {
 			select {
 			case firstObs <- struct{}{}:
 			default:
+			}
+			if replaced.Load() {
+				obs := data.(scanner.Observation)
+				if !strings.HasPrefix(obs.Path, inspectDir) {
+					leakedAfterReplace.Add(1)
+				}
+			}
+		} else if event == EventScanProgress && replaced.Load() {
+			prog := data.(scanner.ProgressEvent)
+			if prog.CurrentPath != "" && !strings.HasPrefix(prog.CurrentPath, inspectDir) {
+				leakedAfterReplace.Add(1)
 			}
 		}
 	}
@@ -258,6 +285,7 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 		t.Fatalf("timed out waiting for overview scan to start emitting")
 	}
 
+	replaced.Store(true)
 	if err := app.InspectRoot(inspectDir, false, 1, 10); err != nil {
 		t.Fatalf("InspectRoot failed: %v", err)
 	}
@@ -271,6 +299,144 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 	if second.Mode != "inspect" || second.Cancelled || second.Root != inspectDir {
 		t.Fatalf("expected second scan:done to be completed inspect for %s, got %+v", inspectDir, second)
 	}
+
+	// Superseded scan must not emit cancelled observations (status=cancelled) or leak progress.
+	for _, ev := range em.snapshot() {
+		if ev.name == EventScanObservation {
+			obs := ev.data.(scanner.Observation)
+			if obs.Status == scanner.StatusCancelled {
+				t.Errorf("replaced scan emitted suppressed cancelled observation for %s", obs.Path)
+			}
+		}
+	}
+	if leaked := leakedAfterReplace.Load(); leaked > 0 {
+		t.Logf("note: %d in-flight pre-replacement events raced before beginScan locked", leaked)
+	}
+}
+
+func TestBridgeSupersededScanSuppressesEmissionsWhileCancelScanPreservesThem(t *testing.T) {
+	t.Run("replaced scan suppresses post-cancel observations and progress but keeps scan:done", func(t *testing.T) {
+		em := newFakeEmitter()
+		app := NewAppWithOptions(Options{
+			HomeDir:  t.TempDir(),
+			StateDir: filepath.Join(t.TempDir(), "state"),
+			Emitter:  em,
+		})
+		app.Startup(context.Background())
+		defer app.Shutdown(context.Background())
+
+		started := make(chan struct{})
+		if err := app.beginScan("overview", "", func(
+			ctx context.Context,
+			emitObs func(scanner.Observation),
+			emitProg func(scanner.ProgressEvent),
+		) (int, error) {
+			close(started)
+			<-ctx.Done()
+			emitObs(scanner.Observation{Path: "/suppressed/obs", Status: scanner.StatusCancelled})
+			emitProg(scanner.ProgressEvent{Completed: 1, Total: 1, CurrentPath: "/suppressed/prog"})
+			return 1, ctx.Err()
+		}); err != nil {
+			t.Fatalf("beginScan 1 failed: %v", err)
+		}
+		<-started
+
+		if err := app.beginScan("inspect", "/new-root", func(
+			_ context.Context,
+			emitObs func(scanner.Observation),
+			emitProg func(scanner.ProgressEvent),
+		) (int, error) {
+			emitObs(scanner.Observation{Path: "/new-root/child", Status: scanner.StatusComplete})
+			emitProg(scanner.ProgressEvent{Completed: 1, Total: 1, CurrentPath: "/new-root/child"})
+			return 1, nil
+		}); err != nil {
+			t.Fatalf("beginScan 2 failed: %v", err)
+		}
+
+		first := em.waitForDone(t, 5*time.Second)
+		second := em.waitForDone(t, 5*time.Second)
+		if first.Mode != "overview" || !first.Cancelled {
+			t.Fatalf("expected first done to be cancelled overview, got %+v", first)
+		}
+		if second.Mode != "inspect" || second.Cancelled || second.Root != "/new-root" {
+			t.Fatalf("expected second done to be completed inspect, got %+v", second)
+		}
+
+		var sawNewObs, sawNewProg bool
+		for _, ev := range em.snapshot() {
+			switch ev.name {
+			case EventScanObservation:
+				obs := ev.data.(scanner.Observation)
+				if obs.Path == "/suppressed/obs" {
+					t.Errorf("superseded scan leaked observation %q", obs.Path)
+				}
+				if obs.Path == "/new-root/child" {
+					sawNewObs = true
+				}
+			case EventScanProgress:
+				prog := ev.data.(scanner.ProgressEvent)
+				if prog.CurrentPath == "/suppressed/prog" {
+					t.Errorf("superseded scan leaked progress %q", prog.CurrentPath)
+				}
+				if prog.CurrentPath == "/new-root/child" {
+					sawNewProg = true
+				}
+			}
+		}
+		if !sawNewObs || !sawNewProg {
+			t.Fatalf("expected new scan observation (%v) and progress (%v)", sawNewObs, sawNewProg)
+		}
+	})
+
+	t.Run("user-initiated CancelScan preserves post-cancel observations and progress", func(t *testing.T) {
+		em := newFakeEmitter()
+		app := NewAppWithOptions(Options{
+			HomeDir:  t.TempDir(),
+			StateDir: filepath.Join(t.TempDir(), "state"),
+			Emitter:  em,
+		})
+		app.Startup(context.Background())
+		defer app.Shutdown(context.Background())
+
+		started := make(chan struct{})
+		if err := app.beginScan("overview", "", func(
+			ctx context.Context,
+			emitObs func(scanner.Observation),
+			emitProg func(scanner.ProgressEvent),
+		) (int, error) {
+			close(started)
+			<-ctx.Done()
+			emitObs(scanner.Observation{Path: "/user-cancelled/obs", Status: scanner.StatusCancelled})
+			emitProg(scanner.ProgressEvent{Completed: 1, Total: 1, CurrentPath: "/user-cancelled/prog"})
+			return 1, ctx.Err()
+		}); err != nil {
+			t.Fatalf("beginScan failed: %v", err)
+		}
+		<-started
+		app.CancelScan()
+
+		done := em.waitForDone(t, 5*time.Second)
+		if !done.Cancelled {
+			t.Fatalf("expected Cancelled=true after CancelScan, got %+v", done)
+		}
+
+		var sawObs, sawProg bool
+		for _, ev := range em.snapshot() {
+			switch ev.name {
+			case EventScanObservation:
+				if ev.data.(scanner.Observation).Path == "/user-cancelled/obs" {
+					sawObs = true
+				}
+			case EventScanProgress:
+				if ev.data.(scanner.ProgressEvent).CurrentPath == "/user-cancelled/prog" {
+					sawProg = true
+				}
+			}
+		}
+		if !sawObs || !sawProg {
+			t.Fatalf("expected user-cancelled observation (%v) and progress (%v) to be preserved", sawObs, sawProg)
+		}
+	})
 }
 
 func TestBridgeInspectRootAndRetryArea(t *testing.T) {
@@ -416,6 +582,63 @@ func TestBridgeScanDumpsLoadsConfigAndStreamsMatches(t *testing.T) {
 	}
 }
 
+func TestBridgeScanDumpsSkipsAlreadyQuarantinedHprof(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	stateDir := filepath.Join(homeDir, ".local", "state", "heap-sweeper")
+
+	stagedDump := filepath.Join(homeDir, "dumps", "java_error_in_studio_staged.hprof")
+	activeDump := filepath.Join(homeDir, "dumps", "java_error_in_idea_active.hprof")
+	writeTestFile(t, stagedDump, 4096)
+	writeTestFile(t, activeDump, 4096)
+
+	cfgPath := filepath.Join(tmp, "config.conf")
+	cfgContent := fmt.Sprintf("scan_folders=%s\nmin_age_days=0\nmin_size_mb=0\napp_detection=enabled\n", homeDir)
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	em := newFakeEmitter()
+	app := NewAppWithOptions(Options{
+		HomeDir:    homeDir,
+		StateDir:   stateDir,
+		ConfigPath: cfgPath,
+		Emitter:    em,
+	})
+	app.Startup(context.Background())
+	defer app.Shutdown(context.Background())
+
+	staged, err := app.StageToQuarantine([]string{stagedDump})
+	if err != nil {
+		t.Fatalf("StageToQuarantine failed: %v", err)
+	}
+	if len(staged) != 1 {
+		t.Fatalf("expected 1 staged entry, got %d", len(staged))
+	}
+
+	em.reset()
+	if err := app.ScanDumps(); err != nil {
+		t.Fatalf("ScanDumps failed: %v", err)
+	}
+	done := em.waitForDone(t, 5*time.Second)
+	if done.Mode != "dumps" || done.Cancelled || done.Error != "" {
+		t.Fatalf("unexpected ScanDumps done: %+v", done)
+	}
+	if done.Count != 1 {
+		t.Fatalf("expected ScanDumps count=1 (excluding quarantined .hprof), got %d", done.Count)
+	}
+
+	for _, ev := range em.snapshot() {
+		if ev.name != EventScanObservation {
+			continue
+		}
+		obs := ev.data.(scanner.Observation)
+		if obs.Path != activeDump {
+			t.Errorf("unexpected ScanDumps observation %q (want only %q)", obs.Path, activeDump)
+		}
+	}
+}
+
 func TestBridgeStageRestorePurgeEmitsQuarantineUpdated(t *testing.T) {
 	tmp := t.TempDir()
 	homeDir := filepath.Join(tmp, "home")
@@ -533,6 +756,65 @@ func TestBridgeStageRestorePurgeEmitsQuarantineUpdated(t *testing.T) {
 	}
 }
 
+func TestBridgeRestoreEmitsQuarantineUpdatedOnAuditLogError(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	stateDir := filepath.Join(tmp, "state")
+
+	targetFile := filepath.Join(homeDir, ".cache", "demo", "artifact.bin")
+	writeTestFile(t, targetFile, 256)
+
+	em := newFakeEmitter()
+	app := NewAppWithOptions(Options{
+		HomeDir:    homeDir,
+		StateDir:   stateDir,
+		ConfigPath: filepath.Join(tmp, "config.conf"),
+		Emitter:    em,
+	})
+	app.Startup(context.Background())
+	defer app.Shutdown(context.Background())
+
+	staged, err := app.StageToQuarantine([]string{targetFile})
+	if err != nil {
+		t.Fatalf("StageToQuarantine failed: %v", err)
+	}
+
+	// Block today's audit log file with a directory so Restore returns StatusRestored + audit-log error.
+	logPath := filepath.Join(stateDir, fmt.Sprintf("cleanup-%s.log", time.Now().Format("2006-01-02")))
+	if err := os.Remove(logPath); err != nil {
+		t.Fatalf("remove audit log: %v", err)
+	}
+	if err := os.Mkdir(logPath, 0o755); err != nil {
+		t.Fatalf("mkdir blocking audit log: %v", err)
+	}
+
+	em.reset()
+	restored, err := app.RestoreFromQuarantine(staged[0].ID)
+	if err == nil {
+		t.Fatalf("expected audit-log error from RestoreFromQuarantine, got nil")
+	}
+	if restored.Status != quarantine.StatusRestored {
+		t.Fatalf("expected StatusRestored, got %q", restored.Status)
+	}
+
+	var sawUpdated bool
+	for _, ev := range em.snapshot() {
+		if ev.name == EventQuarantineUpdated {
+			entries, ok := ev.data.([]quarantine.Entry)
+			if !ok {
+				t.Fatalf("expected []quarantine.Entry, got %T", ev.data)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("expected empty quarantine list after restore, got %d entries", len(entries))
+			}
+			sawUpdated = true
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected %q event even when audit log append failed after restore", EventQuarantineUpdated)
+	}
+}
+
 func TestBridgeGetVolumeInfo(t *testing.T) {
 	tmp := t.TempDir()
 	app := NewAppWithOptions(Options{
@@ -558,6 +840,9 @@ func TestBridgeRevealInFinder(t *testing.T) {
 	tmp := t.TempDir()
 	existing := filepath.Join(tmp, "sample.txt")
 	writeTestFile(t, existing, 16)
+	flagNamed := filepath.Join(tmp, "-flag")
+	writeTestFile(t, flagNamed, 16)
+	t.Chdir(tmp)
 
 	var opened []string
 	app := NewAppWithOptions(Options{
@@ -572,6 +857,15 @@ func TestBridgeRevealInFinder(t *testing.T) {
 
 	if err := app.RevealInFinder(""); err == nil {
 		t.Fatalf("expected error for empty path")
+	}
+	for _, rel := range []string{"sample.txt", "./sample.txt", "-flag"} {
+		err := app.RevealInFinder(rel)
+		if err == nil {
+			t.Fatalf("expected error for non-absolute path %q", rel)
+		}
+		if !strings.Contains(err.Error(), "absolute") {
+			t.Fatalf("expected absolute-path error for %q, got %v", rel, err)
+		}
 	}
 	if err := app.RevealInFinder(filepath.Join(tmp, "does-not-exist")); err == nil {
 		t.Fatalf("expected error for missing path")

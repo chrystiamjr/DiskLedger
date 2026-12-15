@@ -560,13 +560,15 @@ func InspectRoot(
 	return results, nil
 }
 
-// ScanDumps walks cfg.ScanFolders skipping OS exclusions and cfg.ExcludedPatterns,
+// ScanDumps walks cfg.ScanFolders skipping OS exclusions, cfg.ExcludedPatterns,
+// and any excludedPaths (plus the default heap-sweeper state directory under homeDir),
 // returning *.hprof files meeting cfg.MinSizeMB and cfg.MinAgeDays with app detection.
 func ScanDumps(
 	ctx context.Context,
 	cfg config.Config,
 	homeDir string,
 	onObs func(Observation),
+	excludedPaths ...string,
 ) ([]Observation, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -576,6 +578,8 @@ func ScanDumps(
 			homeDir = h
 		}
 	}
+
+	excludedPrefixes := normalizeExcludedPrefixes(homeDir, excludedPaths)
 
 	minSizeBytes := int64(0)
 	if cfg.MinSizeMB > 0 {
@@ -626,7 +630,7 @@ func ScanDumps(
 			curDir := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 
-			if isOSExcludedPath(curDir) {
+			if isOSExcludedPath(curDir) || isExcludedPrefix(curDir, excludedPrefixes) {
 				continue
 			}
 
@@ -644,7 +648,9 @@ func ScanDumps(
 				name := entry.Name()
 				entryPath := filepath.Join(curDir, name)
 
-				if isOSExcludedPath(entryPath) || matchesExcluded(entryPath, name, cfg.ExcludedPatterns) {
+				if isOSExcludedPath(entryPath) ||
+					isExcludedPrefix(entryPath, excludedPrefixes) ||
+					matchesExcluded(entryPath, name, cfg.ExcludedPatterns) {
 					continue
 				}
 				if entry.Type()&os.ModeSymlink != 0 {
@@ -1304,6 +1310,45 @@ func isOSExcludedPath(cleanPath string) bool {
 	default:
 		return false
 	}
+}
+
+func normalizeExcludedPrefixes(homeDir string, excludedPaths []string) []string {
+	seen := make(map[string]struct{}, len(excludedPaths)*2+2)
+	out := make([]string, 0, len(excludedPaths)*2+2)
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		clean := filepath.Clean(raw)
+		if _, ok := seen[clean]; !ok {
+			seen[clean] = struct{}{}
+			out = append(out, clean)
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			resolved = filepath.Clean(resolved)
+			if _, ok := seen[resolved]; !ok {
+				seen[resolved] = struct{}{}
+				out = append(out, resolved)
+			}
+		}
+	}
+	if strings.TrimSpace(homeDir) != "" {
+		add(filepath.Join(filepath.Clean(homeDir), ".local", "state", "heap-sweeper"))
+	}
+	for _, p := range excludedPaths {
+		add(p)
+	}
+	return out
+}
+
+func isExcludedPrefix(cleanPath string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesExcluded(entryPath, name string, patterns []string) bool {

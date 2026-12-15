@@ -669,6 +669,54 @@ func TestConcurrentStageAndListSafety(t *testing.T) {
 	}
 }
 
+func TestRestoreRemovesEmptyBatchDirEvenOnAuditLogError(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	stateDir := filepath.Join(root, "state")
+
+	origPath := filepath.Join(homeDir, "dump.hprof")
+	payload := []byte("restore-batch-cleanup")
+	if err := os.MkdirAll(homeDir, 0o755); err != nil {
+		t.Fatalf("mkdir homeDir: %v", err)
+	}
+	if err := os.WriteFile(origPath, payload, 0o644); err != nil {
+		t.Fatalf("write origPath: %v", err)
+	}
+
+	fixedTime := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
+	m := NewManager(stateDir, homeDir)
+	m.now = func() time.Time { return fixedTime }
+
+	staged, err := m.Stage([]string{origPath})
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	batchDir := filepath.Dir(staged[0].QuarantinedPath)
+
+	// Replace today's audit log file with a directory so appendAuditLog fails deterministically.
+	logPath := filepath.Join(stateDir, "cleanup-2026-12-14.log")
+	if err := os.Remove(logPath); err != nil {
+		t.Fatalf("remove audit log: %v", err)
+	}
+	if err := os.Mkdir(logPath, 0o755); err != nil {
+		t.Fatalf("mkdir blocking audit log: %v", err)
+	}
+
+	restored, err := m.Restore(staged[0].ID)
+	if err == nil {
+		t.Fatalf("expected audit-log error from Restore, got nil")
+	}
+	if restored.Status != StatusRestored {
+		t.Fatalf("restored.Status = %q, want %q", restored.Status, StatusRestored)
+	}
+	if got, readErr := os.ReadFile(origPath); readErr != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("restored file check failed: err=%v, got=%q", readErr, got)
+	}
+	if _, statErr := os.Lstat(batchDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("empty batch directory %s was left behind on audit-log error (err=%v)", batchDir, statErr)
+	}
+}
+
 func readAuditLines(t *testing.T, logPath string) []string {
 	t.Helper()
 	data, err := os.ReadFile(logPath)
