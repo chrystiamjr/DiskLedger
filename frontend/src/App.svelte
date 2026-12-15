@@ -225,6 +225,14 @@
     const prevRoot = activeScanRoot;
     const prevRetryingPath = retryingPath;
     const prevRetryOrigin = retryOrigin;
+    const prevActiveTab = activeTab;
+    const prevDrillStack = drillStack;
+    const prevCheckedPaths = checkedPaths;
+    const prevSelectedPath = selectedPath;
+    const prevOverviewObservations = overviewObservations;
+    const prevDumpsObservations = dumpsObservations;
+    const prevDumpsScannedOnce = dumpsScannedOnce;
+    const prevProgress = progress;
     activeTab = "overview";
     drillStack = [];
     checkedPaths = new Set();
@@ -250,6 +258,14 @@
     try {
       await StartFullScan();
     } catch (err) {
+      activeTab = prevActiveTab;
+      drillStack = prevDrillStack;
+      checkedPaths = prevCheckedPaths;
+      selectedPath = prevSelectedPath;
+      overviewObservations = prevOverviewObservations;
+      dumpsObservations = prevDumpsObservations;
+      dumpsScannedOnce = prevDumpsScannedOnce;
+      progress = prevProgress;
       inFlightScans = Math.max(0, inFlightScans - 1);
       if (inFlightScans === 0) {
         isScanning = false;
@@ -404,7 +420,7 @@
     checkedPaths = new Set();
 
     if (tab === "dumps") {
-      if (hasScanned && !dumpsScannedOnce) {
+      if (!isScanning && hasScanned && !dumpsScannedOnce) {
         void startDumpsScan();
       } else {
         selectedPath = dumpsObservations[0]?.path ?? null;
@@ -520,11 +536,8 @@
     }
   }
 
-  function handleBulkStage() {
-    const selectedPaths = visibleObservations
-      .filter((obs) => obs.eligible && checkedPaths.has(obs.path))
-      .map((obs) => obs.path);
-    const paths = pruneOverlappingPaths(selectedPaths);
+  function handleBulkStage(visibleCheckedPaths: string[]) {
+    const paths = pruneOverlappingPaths(visibleCheckedPaths);
     void handleStagePaths(paths);
   }
 
@@ -774,6 +787,23 @@
         onReset={handleResetSettings}
         onSelectDirectory={handleSelectDirectory}
       />
+    {:else}
+      <section class="settings-fallback">
+        <h2>Não foi possível carregar as configurações</h2>
+        {#if settingsError}
+          <p class="fallback-err">{settingsError}</p>
+        {:else}
+          <p class="fallback-sub">Carregando preferências…</p>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={savingSettings}
+          onclick={handleResetSettings}
+        >
+          {savingSettings ? "Restaurando…" : "Restaurar padrões"}
+        </button>
+      </section>
     {/if}
   {:else if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
     <ScanHub
@@ -858,6 +888,43 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+  }
+
+  .settings-fallback {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 32px;
+    text-align: center;
+  }
+
+  .settings-fallback h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .fallback-err {
+    margin: 0;
+    max-width: 480px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--danger-border);
+    background: var(--danger-bg);
+    color: var(--danger);
+    font-size: 12px;
+    font-family: var(--font-mono);
+    word-break: break-word;
+  }
+
+  .fallback-sub {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-secondary);
   }
 
   .toast {

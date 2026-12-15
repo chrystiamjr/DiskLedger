@@ -717,6 +717,27 @@ func TestRestoreRemovesEmptyBatchDirEvenOnAuditLogError(t *testing.T) {
 	}
 }
 
+func TestStageRejectsLegacyHeapSweeperStateDir(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	stateDir := filepath.Join(homeDir, ".local", "state", "diskledger")
+	legacyItem := filepath.Join(homeDir, ".local", "state", "heap-sweeper", "quarantine", "batch-1", "old.hprof")
+	if err := os.MkdirAll(filepath.Dir(legacyItem), 0o755); err != nil {
+		t.Fatalf("mkdir legacyItem parent: %v", err)
+	}
+	if err := os.WriteFile(legacyItem, []byte("legacy-quarantine-payload"), 0o644); err != nil {
+		t.Fatalf("write legacyItem: %v", err)
+	}
+
+	m := NewManager(stateDir, homeDir)
+	if _, err := m.Stage([]string{legacyItem}); !errors.Is(err, ErrNotEligible) {
+		t.Fatalf("Stage(legacyItem) err = %v, want ErrNotEligible", err)
+	}
+	if _, err := os.Stat(legacyItem); err != nil {
+		t.Errorf("legacy quarantine file should remain untouched: %v", err)
+	}
+}
+
 func readAuditLines(t *testing.T, logPath string) []string {
 	t.Helper()
 	data, err := os.ReadFile(logPath)

@@ -173,6 +173,14 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 		if pathsOverlap(resolvedTarget, resolvedQRoot) || pathsOverlap(resolvedTarget, resolvedStateDir) {
 			return nil, fmt.Errorf("%w: %s: overlaps quarantine state directory", ErrNotEligible, cleanPath)
 		}
+		if m.homeDir != "" {
+			legacyState := filepath.Join(m.homeDir, ".local", "state", "heap-sweeper")
+			if resolvedLegacy, lerr := resolveNonExistentPath(legacyState); lerr == nil && pathsOverlap(resolvedTarget, resolvedLegacy) {
+				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
+			} else if pathsOverlap(resolvedTarget, legacyState) {
+				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
+			}
+		}
 		for _, prev := range resolvedTargets {
 			if pathsOverlap(resolvedTarget, prev) {
 				return nil, fmt.Errorf("%w: %s: overlaps another path in the same batch", ErrNotEligible, cleanPath)

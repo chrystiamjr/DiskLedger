@@ -1,8 +1,8 @@
-# heap-sweeper v1.1 — Tela Inicial (Start Scan), Progresso e Configurações
+# DiskLedger v1.1 — Tela Inicial (Start Scan), Progresso e Configurações
 
 **Data:** 2026-12-15  
 **Branch:** `feat/go-wails-gui`  
-**Status:** Aguardando aprovação no Plannotator (nenhum código desta entrega foi escrito ainda)
+**Status:** Implementado (aprovado no Plannotator; nome adotado: **DiskLedger**, progresso circular SVG, execução **Native** + revisão independente)
 
 ---
 
@@ -12,7 +12,7 @@ Evoluir a experiência da GUI em Go + Wails v2 em três frentes solicitadas apó
 
 1. **Sem auto-scan ao abrir:** o app abre em uma **tela inicial limpa** com botão central **Iniciar Varredura** (inspirado no fluxo de foco único do Driver Booster, porém mantendo 100% a estética sóbria nativa do macOS — anel azul Apple `#0071E3`, zero neon/vermelho gamer).
 2. **Progresso visual dedicado durante a busca unificada:** ao clicar em **Iniciar Varredura**, o app executa em uma passada as áreas selecionadas + dumps `.hprof`, exibindo anel de progresso (`%`), fase atual, caminho sendo medido ao vivo e botão **Parar**. Só ao finalizar (ou ao parar com parciais) apresenta as abas **Visão Geral** e **Dumps `.hprof`** preenchidas.
-3. **Aba `Configurações` persistida em disco (`~/.config/heap-sweeper/settings.json`):** permite escolher **o que** pesquisar (presets por categoria), **onde** pesquisar (pastas extras com seletor nativo macOS + exclusões), **limites** (orçamento, timeout, profundidade, tamanho mínimo exibido) e **o que considerar "arquivo grande"** (threshold em MiB + padrão no drill-down).
+3. **Aba `Configurações` persistida em disco (`~/.config/diskledger/settings.json`):** permite escolher **o que** pesquisar (presets por categoria), **onde** pesquisar (pastas extras com seletor nativo macOS + exclusões), **limites** (orçamento, timeout, profundidade, tamanho mínimo exibido) e **o que considerar "arquivo grande"** (threshold em MiB + padrão no drill-down).
 4. **Polimento de breadcrumbs:** exibir apenas o nome de cada pasta no breadcrumb do drill-down (`Visão Geral / com.docker.docker / Data / vms / 0 / data`) com caminho completo no tooltip, evitando quebra em duas linhas.
 
 ---
@@ -21,7 +21,7 @@ Evoluir a experiência da GUI em Go + Wails v2 em três frentes solicitadas apó
 
 - `internal/policy` continua sendo a única autoridade de elegibilidade. Mesmo que o usuário adicione uma pasta protegida em **Pastas extras**, ela é apenas medida em modo `readonly`/`guided` — nunca se torna elegível para quarentena.
 - Todos os testes automatizados continuam isolados em `t.TempDir()`.
-- O arquivo `~/.config/heap-sweeper/settings.json` é gravado atomicamente (temp file + `fsync` + `os.Rename`), preservando fallback de leitura do `config.conf` legado caso `settings.json` ainda não exista.
+- O arquivo `~/.config/diskledger/settings.json` é gravado atomicamente (temp file + `fsync` + `os.Rename`), preservando fallback de leitura do `config.conf` legado (`~/.config/heap-sweeper/config.conf`) caso `settings.json` ainda não exista.
 
 ---
 
@@ -80,15 +80,8 @@ Evoluir a experiência da GUI em Go + Wails v2 em três frentes solicitadas apó
 
 ---
 
-## 4. Decisão rápida opcional
+## 4. Decisões Aprovadas
 
-:::question
-Como prefere que executemos estas 4 tarefas após aprovar o design/protótipo?
-
-Todas as 4 tarefas estendem código já estruturado e testado na branch `feat/go-wails-gui`.
-
-- [ ] Subagent-driven — implementador + revisor independente por tarefa e revisão final da entrega
-- [ ] Native — implemento as 4 tarefas em sequência nesta sessão e rodo 1 revisão independente no final (mais rápido e econômico em cota)
-
-Recommended: Native
-:::
+- **Modo de execução:** `Native` (4 tarefas implementadas em sequência + revisão independente ao final).
+- **Indicador de progresso:** Anel circular SVG com `%` real, fase ativa, caminho em monospace e botão **Parar**.
+- **Identidade:** App renomeado para **DiskLedger** (`~/.config/diskledger/settings.json`, `~/.local/state/diskledger/`, `DiskLedger.app`), preservando leitura de fallback e proteção de quarentena para o legado `heap-sweeper`.

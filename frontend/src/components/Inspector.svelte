@@ -177,7 +177,7 @@
         </button>
       {:else}
         <div class="callout">
-          <strong>Somente leitura:</strong> caminho protegido pela política de segurança do heap-sweeper. Nenhuma ação destrutiva ou de quarentena é permitida aqui.
+          <strong>Somente leitura:</strong> caminho protegido pela política de segurança do DiskLedger. Nenhuma ação destrutiva ou de quarentena é permitida aqui.
         </div>
       {/if}
     </div>

@@ -795,3 +795,48 @@ func TestScanDumpsExcludesStateDirAndQuarantine(t *testing.T) {
 		t.Errorf("obs[0].Path = %q, want %q", obs[0].Path, activeDump)
 	}
 }
+
+func TestInspectRootLargeFilesHonorsExcludedPatterns(t *testing.T) {
+	root := t.TempDir()
+	keptFile := filepath.Join(root, "builds", "artifact.bin")
+	excludedDirFile := filepath.Join(root, "project", "node_modules", "pkg", "huge.bin")
+	excludedNamedFile := filepath.Join(root, "builds", "ignored.bin")
+
+	writeBytes(t, keptFile, 256*1024)
+	writeBytes(t, excludedDirFile, 256*1024)
+	writeBytes(t, excludedNamedFile, 256*1024)
+
+	obs, err := InspectRoot(context.Background(), root, Options{
+		Workers:          2,
+		IncludeFiles:     true,
+		MinFileBytes:     128 * 1024,
+		MaxChildren:      20,
+		MaxFiles:         20,
+		HomeDir:          root,
+		ExcludedPatterns: []string{"node_modules", "ignored.bin"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("InspectRoot error: %v", err)
+	}
+
+	var sawKept, sawExcludedDir, sawExcludedNamed bool
+	for _, o := range obs {
+		switch o.Path {
+		case keptFile:
+			sawKept = true
+		case excludedDirFile:
+			sawExcludedDir = true
+		case excludedNamedFile:
+			sawExcludedNamed = true
+		}
+	}
+	if !sawKept {
+		t.Errorf("expected kept large file %s to be returned; got %+v", keptFile, obs)
+	}
+	if sawExcludedDir {
+		t.Errorf("did not expect excluded dir file %s to be returned", excludedDirFile)
+	}
+	if sawExcludedNamed {
+		t.Errorf("did not expect excluded named file %s to be returned", excludedNamedFile)
+	}
+}

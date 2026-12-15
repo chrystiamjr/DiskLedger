@@ -39,14 +39,17 @@ type Settings struct {
 }
 
 const (
-	minBudgetSeconds = 5
-	maxBudgetSeconds = 3600
-	minAreaTimeout   = 1
-	maxAreaTimeout   = 3600
-	minMaxChildren   = 10
-	maxMaxChildren   = 2000
-	minLargeFileMiB  = 1
-	maxLargeFileMiB  = 1048576
+	minBudgetSeconds   = 5
+	maxBudgetSeconds   = 3600
+	minAreaTimeout     = 1
+	maxAreaTimeout     = 3600
+	minMaxChildren     = 10
+	maxMaxChildren     = 2000
+	maxMinDisplayMiB   = 1048576
+	minLargeFileMiB    = 1
+	maxLargeFileMiB    = 1048576
+	maxDumpMinSizeMB   = 1048576
+	maxDumpMinAgeDays  = 36500
 )
 
 // DefaultSettings returns the standard v1.1 DiskLedger scan configuration.
@@ -103,17 +106,27 @@ func ValidateSettings(s Settings) error {
 	if s.MaxChildren < minMaxChildren || s.MaxChildren > maxMaxChildren {
 		return fmt.Errorf("maxChildren must be between %d and %d", minMaxChildren, maxMaxChildren)
 	}
-	if s.MinDisplayMiB < 0 {
-		return errors.New("minDisplayMiB must be >= 0")
+	if s.MinDisplayMiB < 0 || s.MinDisplayMiB > maxMinDisplayMiB {
+		return fmt.Errorf("minDisplayMiB must be between 0 and %d", maxMinDisplayMiB)
 	}
 	if s.LargeFileMiB < minLargeFileMiB || s.LargeFileMiB > maxLargeFileMiB {
 		return fmt.Errorf("largeFileMiB must be between %d and %d", minLargeFileMiB, maxLargeFileMiB)
 	}
-	if s.DumpMinSizeMB < 0 {
-		return errors.New("dumpMinSizeMB must be >= 0")
+	if s.DumpMinSizeMB < 0 || s.DumpMinSizeMB > maxDumpMinSizeMB {
+		return fmt.Errorf("dumpMinSizeMB must be between 0 and %d", maxDumpMinSizeMB)
 	}
-	if s.DumpMinAgeDays < 0 {
-		return errors.New("dumpMinAgeDays must be >= 0")
+	if s.DumpMinAgeDays < 0 || s.DumpMinAgeDays > maxDumpMinAgeDays {
+		return fmt.Errorf("dumpMinAgeDays must be between 0 and %d", maxDumpMinAgeDays)
+	}
+	for _, p := range s.CustomRoots {
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("customRoots path %q must be absolute", p)
+		}
+	}
+	for _, p := range s.DumpScanFolders {
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("dumpScanFolders path %q must be absolute", p)
+		}
 	}
 	return nil
 }

@@ -89,9 +89,9 @@
   );
 </script>
 
-<section class="hub" aria-live="polite">
+<section class="hub">
   <div class="hub-header">
-    <h1 class="hub-title">{phaseHeading}</h1>
+    <h1 class="hub-title" aria-live="polite">{phaseHeading}</h1>
     {#if mode === "idle"}
       <p class="hub-subtitle">
         A varredura é somente leitura. Nenhum arquivo é alterado até você escolher mover para a

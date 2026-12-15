@@ -32,7 +32,7 @@
     onDrill: (path: string) => void;
     onNavigateBreadcrumb: (index: number | null) => void;
     onRetry: (path: string, budgetSeconds: number) => void;
-    onBulkStage: () => void;
+    onBulkStage: (paths: string[]) => void;
     onToggleLargeFiles: (enabled: boolean) => void;
     onChangeMinFileMiB: (mib: number) => void;
   }
@@ -85,7 +85,8 @@
 
   let checkedSummary = $derived.by(() => {
     const eligibleChecked = measured.filter((item) => item.eligible && checkedPaths.has(item.path));
-    const nonOverlapping = new Set(pruneOverlappingPaths(eligibleChecked.map((item) => item.path)));
+    const nonOverlappingList = pruneOverlappingPaths(eligibleChecked.map((item) => item.path));
+    const nonOverlapping = new Set(nonOverlappingList);
     let count = 0;
     let bytes = 0;
     for (const item of eligibleChecked) {
@@ -94,7 +95,7 @@
         bytes += item.allocatedBytes ?? 0;
       }
     }
-    return { count, bytes };
+    return { count, bytes, paths: nonOverlappingList };
   });
 
   function barWidth(obs: Observation): number {
@@ -276,8 +277,25 @@
           </p>
         {:else}
           <p class="empty-title">Nenhuma área medida ainda.</p>
-          <p class="empty-sub">Clique em Reescanear na barra superior para iniciar o diagnóstico.</p>
+          <p class="empty-sub">Clique em Nova varredura na barra superior para iniciar o diagnóstico.</p>
         {/if}
+      </div>
+    {:else if measured.length === 0 && attention.length === 0 && hiddenSmallCount > 0}
+      <div class="empty-state">
+        <p class="empty-title">
+          Todos os {hiddenSmallCount} item(ns) estão abaixo de {minDisplayMiB} MiB.
+        </p>
+        <p class="empty-sub">
+          Ajuste o limite mínimo em Configurações ou exiba temporariamente todos os itens.
+        </p>
+        <button
+          type="button"
+          class="btn"
+          style="margin-top: 8px"
+          onclick={() => (showAllBelowMin = true)}
+        >
+          Mostrar todos ({hiddenSmallCount})
+        </button>
       </div>
     {:else}
       {#each measured as obs (obs.path)}
@@ -409,7 +427,7 @@
           type="button"
           class="btn btn-primary"
           disabled={stagingBusy}
-          onclick={onBulkStage}
+          onclick={() => onBulkStage(checkedSummary.paths)}
         >
           {stagingBusy ? "Movendo…" : "Mover para Quarentena"}
         </button>

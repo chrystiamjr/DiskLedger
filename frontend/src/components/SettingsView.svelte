@@ -23,13 +23,13 @@
     onSelectDirectory
   }: Props = $props();
 
-  let draft = $state<Settings>(untrack(() => structuredClone(settings)));
+  let draft = $state<Settings>(untrack(() => $state.snapshot(settings)));
   let customRootInput = $state("");
   let excludedInput = $state(untrack(() => settings.excludedPatterns.join(", ")));
   let dumpFoldersInput = $state(untrack(() => settings.dumpScanFolders.join("\n")));
 
   $effect(() => {
-    draft = structuredClone(settings);
+    draft = $state.snapshot(settings);
     excludedInput = settings.excludedPatterns.join(", ");
     dumpFoldersInput = settings.dumpScanFolders.join("\n");
   });
@@ -63,17 +63,22 @@
 
   function handleSubmit(event: SubmitEvent) {
     event.preventDefault();
+    if (customRootInput.trim()) {
+      addCustomRoot(customRootInput);
+      customRootInput = "";
+    }
     const excludedPatterns = excludedInput
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
     const dumpScanFolders = dumpFoldersInput
-      .split(/\r?\n|:/)
+      .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const snapshot = $state.snapshot(draft);
     onSave({
-      ...draft,
+      ...snapshot,
       excludedPatterns,
       dumpScanFolders
     });
@@ -213,7 +218,7 @@
         <div class="row-item">
           <div>
             <div class="item-label">Padrões excluídos</div>
-            <div class="item-desc">Nomes ou subcaminhos separados por vírgula</div>
+            <div class="item-desc">Aplicados na busca de dumps .hprof e arquivos grandes recursivos (separados por vírgula)</div>
           </div>
           <input
             type="text"
@@ -247,7 +252,7 @@
             <div class="item-desc">Tempo máximo antes de marcar áreas restantes como timeout (5–3600s)</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="5" max="3600" bind:value={draft.budgetSeconds} />
+            <input type="number" required min="5" max="3600" bind:value={draft.budgetSeconds} />
             <span class="mono unit">s</span>
           </div>
         </div>
@@ -258,7 +263,7 @@
             <div class="item-desc">Evita que uma pasta lenta bloqueie as demais (1–3600s)</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="1" max="3600" bind:value={draft.areaTimeoutSeconds} />
+            <input type="number" required min="1" max="3600" bind:value={draft.areaTimeoutSeconds} />
             <span class="mono unit">s</span>
           </div>
         </div>
@@ -280,7 +285,7 @@
             <div class="item-desc">Limite de entradas inspecionadas ao explorar uma pasta (10–2000)</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="10" max="2000" bind:value={draft.maxChildren} />
+            <input type="number" required min="10" max="2000" bind:value={draft.maxChildren} />
           </div>
         </div>
 
@@ -290,7 +295,7 @@
             <div class="item-desc">0 MiB exibe tudo; valores maiores ocultam itens pequenos da lista</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="0" max="1048576" bind:value={draft.minDisplayMiB} />
+            <input type="number" required min="0" max="1048576" bind:value={draft.minDisplayMiB} />
             <span class="mono unit">MiB</span>
           </div>
         </div>
@@ -306,7 +311,7 @@
             <div class="item-desc">Threshold padrão usado na busca recursiva de arquivos grandes</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="1" max="1048576" bind:value={draft.largeFileMiB} />
+            <input type="number" required min="1" max="1048576" bind:value={draft.largeFileMiB} />
             <span class="mono unit">MiB</span>
           </div>
         </div>
@@ -325,7 +330,7 @@
             <div class="item-desc">Arquivos .hprof menores que este valor são ignorados</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="0" max="1048576" bind:value={draft.dumpMinSizeMB} />
+            <input type="number" required min="0" max="1048576" bind:value={draft.dumpMinSizeMB} />
             <span class="mono unit">MB</span>
           </div>
         </div>
@@ -336,7 +341,7 @@
             <div class="item-desc">0 inclui dumps recentes; padrão 7 dias</div>
           </div>
           <div class="num-unit">
-            <input type="number" min="0" max="3650" bind:value={draft.dumpMinAgeDays} />
+            <input type="number" required min="0" max="36500" bind:value={draft.dumpMinAgeDays} />
             <span class="mono unit">dias</span>
           </div>
         </div>

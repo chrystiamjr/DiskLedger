@@ -1380,6 +1380,10 @@ func normalizeExcludedPrefixes(homeDir string, excludedPaths []string) []string 
 		add(filepath.Join(cleanHome, ".local", "state", "diskledger"))
 		add(filepath.Join(cleanHome, ".local", "state", "heap-sweeper"))
 	}
+	if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
+		add(filepath.Join(xdgState, "diskledger"))
+		add(filepath.Join(xdgState, "heap-sweeper"))
+	}
 	for _, p := range excludedPaths {
 		add(p)
 	}

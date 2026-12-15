@@ -277,7 +277,9 @@ func (a *App) StartFullScan() error {
 
 	includeDumps := settings.Presets.HprofDumps
 	overviewWeight := 100
-	if includeDumps {
+	if len(roots) == 0 {
+		overviewWeight = 0
+	} else if includeDumps {
 		overviewWeight = 80
 	}
 
@@ -287,6 +289,9 @@ func (a *App) StartFullScan() error {
 		emitProg func(scanner.ProgressEvent),
 	) (int, error) {
 		start := time.Now()
+		budgetCtx, cancelBudget := context.WithTimeout(ctx, budget)
+		defer cancelBudget()
+		deadline, _ := budgetCtx.Deadline()
 		totalCount := 0
 
 		if len(roots) > 0 {
@@ -305,31 +310,52 @@ func (a *App) StartFullScan() error {
 			}
 
 			if settings.OverviewDepth == 1 {
-				perRootBudget := budget / time.Duration(len(roots))
-				if perRootBudget < time.Second {
-					perRootBudget = time.Second
-				}
-				rootOpts := opts
-				rootOpts.Budget = perRootBudget
-				rootOpts.IncludeFiles = settings.IncludeLargeFilesByDefault
 				for idx, root := range roots {
 					if ctx.Err() != nil {
 						return totalCount, ctx.Err()
 					}
-					obs, _ := scanner.InspectRoot(ctx, root, rootOpts, emitOverviewObs, nil)
-					totalCount += len(obs)
-					pct := ((idx + 1) * overviewWeight) / len(roots)
+					remaining := time.Until(deadline)
+					if remaining <= 0 || budgetCtx.Err() != nil {
+						break
+					}
+					rootsLeft := len(roots) - idx
+					perRoot := remaining / time.Duration(rootsLeft)
+					if perRoot < 250*time.Millisecond {
+						perRoot = remaining
+					}
+					rootOpts := opts
+					rootOpts.Budget = perRoot
+					if rootOpts.Timeout > perRoot {
+						rootOpts.Timeout = perRoot
+					}
+					rootOpts.IncludeFiles = settings.IncludeLargeFilesByDefault
 					emitProg(scanner.ProgressEvent{
-						Completed:   idx + 1,
+						Completed:   idx,
 						Total:       len(roots),
 						CurrentPath: root,
 						ElapsedMs:   time.Since(start).Milliseconds(),
 						Phase:       "overview",
-						Percent:     pct,
+						Percent:     max(2, (idx*overviewWeight)/len(roots)),
 					})
+					obs, err := scanner.InspectRoot(budgetCtx, root, rootOpts, emitOverviewObs, nil)
+					totalCount += len(obs)
+					if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+						return totalCount, ctx.Err()
+					}
+					if ctx.Err() == nil {
+						pct := ((idx + 1) * overviewWeight) / len(roots)
+						emitProg(scanner.ProgressEvent{
+							Completed:   idx + 1,
+							Total:       len(roots),
+							CurrentPath: root,
+							ElapsedMs:   time.Since(start).Milliseconds(),
+							Phase:       "overview",
+							Percent:     pct,
+						})
+					}
 				}
 			} else {
-				obs, err := scanner.Overview(ctx, roots, opts, emitOverviewObs, func(p scanner.ProgressEvent) {
+				obs, err := scanner.Overview(budgetCtx, roots, opts, emitOverviewObs, func(p scanner.ProgressEvent) {
 					pct := 2
 					if p.Total > 0 {
 						pct = (p.Completed * overviewWeight) / p.Total
@@ -342,43 +368,86 @@ func (a *App) StartFullScan() error {
 					emitProg(p)
 				})
 				totalCount += len(obs)
-				if err != nil && errors.Is(err, context.Canceled) {
-					return totalCount, err
+				if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+					return totalCount, ctx.Err()
 				}
 			}
 		}
 
-		if includeDumps && ctx.Err() == nil {
+		if includeDumps && ctx.Err() == nil && budgetCtx.Err() == nil {
+			dumpsStartPct := max(2, overviewWeight)
 			emitProg(scanner.ProgressEvent{
 				Completed:   0,
 				Total:       0,
 				CurrentPath: "",
 				ElapsedMs:   time.Since(start).Milliseconds(),
 				Phase:       "dumps",
-				Percent:     overviewWeight,
+				Percent:     dumpsStartPct,
 			})
 			var excludedPaths []string
 			if a.stateDir != "" {
 				excludedPaths = append(excludedPaths, a.stateDir)
 			}
-			foundDumps := 0
-			dumpObs, err := scanner.ScanDumps(ctx, settings.ToDumpConfig(), a.homeDir, func(item scanner.Observation) {
-				foundDumps++
+
+			var foundDumps atomic.Int64
+			tickerStop := make(chan struct{})
+			tickerDone := make(chan struct{})
+			go func() {
+				defer close(tickerDone)
+				tk := time.NewTicker(400 * time.Millisecond)
+				defer tk.Stop()
+				span := 99 - dumpsStartPct
+				if span < 1 {
+					span = 1
+				}
+				for {
+					select {
+					case <-tickerStop:
+						return
+					case <-budgetCtx.Done():
+						return
+					case <-tk.C:
+						elapsed := time.Since(start)
+						ratio := float64(elapsed) / float64(budget)
+						if ratio > 0.95 {
+							ratio = 0.95
+						}
+						pct := dumpsStartPct + int(ratio*float64(span))
+						if pct > 99 {
+							pct = 99
+						}
+						n := int(foundDumps.Load())
+						emitProg(scanner.ProgressEvent{
+							Completed:   n,
+							Total:       n,
+							CurrentPath: "",
+							ElapsedMs:   elapsed.Milliseconds(),
+							Phase:       "dumps",
+							Percent:     pct,
+						})
+					}
+				}
+			}()
+
+			dumpObs, err := scanner.ScanDumps(budgetCtx, settings.ToDumpConfig(), a.homeDir, func(item scanner.Observation) {
+				n := int(foundDumps.Add(1))
 				item.Source = "dumps"
 				emitObs(item)
-				pct := overviewWeight + min(19, foundDumps*2)
+				pct := min(99, dumpsStartPct+min(19, n*2))
 				emitProg(scanner.ProgressEvent{
-					Completed:   foundDumps,
-					Total:       foundDumps,
+					Completed:   n,
+					Total:       n,
 					CurrentPath: item.Path,
 					ElapsedMs:   time.Since(start).Milliseconds(),
 					Phase:       "dumps",
 					Percent:     pct,
 				})
 			}, excludedPaths...)
+			close(tickerStop)
+			<-tickerDone
 			totalCount += len(dumpObs)
-			if err != nil && errors.Is(err, context.Canceled) {
-				return totalCount, err
+			if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+				return totalCount, ctx.Err()
 			}
 		}
 
@@ -442,7 +511,11 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		return fmt.Errorf("inspect root %q: %w", cleanRoot, err)
 	}
 
-	settings, _ := a.GetSettings()
+	// Fall back to safe defaults if settings cannot be loaded so drill-down stays usable.
+	settings, err := a.GetSettings()
+	if err != nil {
+		settings = config.DefaultSettings(a.homeDir)
+	}
 	budget := defaultInspectBudget
 	if budgetSeconds > 0 {
 		budget = time.Duration(budgetSeconds) * time.Second

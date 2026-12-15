@@ -110,9 +110,15 @@ func TestValidateSettingsRejectsInvalidBounds(t *testing.T) {
 		{"depth invalid", func(s *Settings) { s.OverviewDepth = 2 }},
 		{"max children too low", func(s *Settings) { s.MaxChildren = 5 }},
 		{"min display negative", func(s *Settings) { s.MinDisplayMiB = -1 }},
+		{"min display too high", func(s *Settings) { s.MinDisplayMiB = maxMinDisplayMiB + 1 }},
 		{"large file zero", func(s *Settings) { s.LargeFileMiB = 0 }},
+		{"large file too high", func(s *Settings) { s.LargeFileMiB = maxLargeFileMiB + 1 }},
 		{"dump min size negative", func(s *Settings) { s.DumpMinSizeMB = -1 }},
+		{"dump min size too high", func(s *Settings) { s.DumpMinSizeMB = maxDumpMinSizeMB + 1 }},
 		{"dump min age negative", func(s *Settings) { s.DumpMinAgeDays = -1 }},
+		{"dump min age too high", func(s *Settings) { s.DumpMinAgeDays = maxDumpMinAgeDays + 1 }},
+		{"relative custom root", func(s *Settings) { s.CustomRoots = []string{"relative/path"} }},
+		{"relative dump scan folder", func(s *Settings) { s.DumpScanFolders = []string{"relative/dumps"} }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,4 +129,28 @@ func TestValidateSettingsRejectsInvalidBounds(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadSettingsRejectsMalformedFiles(t *testing.T) {
+	t.Run("malformed settings json", func(t *testing.T) {
+		tmp := t.TempDir()
+		settingsPath := filepath.Join(tmp, "settings.json")
+		if err := os.WriteFile(settingsPath, []byte("{not valid json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSettings(settingsPath, "", "/Users/alice"); err == nil {
+			t.Fatalf("expected error for malformed settings.json, got nil")
+		}
+	})
+
+	t.Run("malformed legacy config", func(t *testing.T) {
+		tmp := t.TempDir()
+		legacyPath := filepath.Join(tmp, "config.conf")
+		if err := os.WriteFile(legacyPath, []byte("min_age_days=not-a-number\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSettings(filepath.Join(tmp, "missing.json"), legacyPath, "/Users/alice"); err == nil {
+			t.Fatalf("expected error for malformed legacy config.conf, got nil")
+		}
+	})
 }
