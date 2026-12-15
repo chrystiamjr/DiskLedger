@@ -156,10 +156,10 @@
       <h3 id="purge-modal-title">Liberar espaço real definitivamente?</h3>
       <p>
         Você está prestes a apagar permanentemente <strong>{entries.length} item(ns)</strong>
-        (<span class="mono">{formatBinaryBytes(retainedBytes)}</span> alocados) da quarentena do heap-sweeper.
+        (<span class="mono">{formatBinaryBytes(retainedBytes)}</span> alocados) da quarentena do DiskLedger.
       </p>
       <div class="callout warn">
-        Esta ação remove permanentemente apenas os itens dentro da quarentena do <strong>heap-sweeper</strong> — sua Lixeira do macOS não é tocada. O espaço real liberado depende de clones, hard links e snapshots do APFS.
+        Esta ação remove permanentemente apenas os itens dentro da quarentena do <strong>DiskLedger</strong> — sua Lixeira do macOS não é tocada. O espaço real liberado depende de clones, hard links e snapshots do APFS.
       </div>
       <div class="modal-actions">
         <button

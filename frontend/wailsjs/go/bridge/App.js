@@ -6,6 +6,10 @@ export function CancelScan() {
   return window['go']['bridge']['App']['CancelScan']();
 }
 
+export function GetSettings() {
+  return window['go']['bridge']['App']['GetSettings']();
+}
+
 export function GetVolumeInfo() {
   return window['go']['bridge']['App']['GetVolumeInfo']();
 }
@@ -22,6 +26,10 @@ export function PurgeQuarantine(arg1) {
   return window['go']['bridge']['App']['PurgeQuarantine'](arg1);
 }
 
+export function ResetSettings() {
+  return window['go']['bridge']['App']['ResetSettings']();
+}
+
 export function RestoreFromQuarantine(arg1) {
   return window['go']['bridge']['App']['RestoreFromQuarantine'](arg1);
 }
@@ -34,12 +42,24 @@ export function RevealInFinder(arg1) {
   return window['go']['bridge']['App']['RevealInFinder'](arg1);
 }
 
+export function SaveSettings(arg1) {
+  return window['go']['bridge']['App']['SaveSettings'](arg1);
+}
+
 export function ScanDumps() {
   return window['go']['bridge']['App']['ScanDumps']();
 }
 
+export function SelectDirectory(arg1) {
+  return window['go']['bridge']['App']['SelectDirectory'](arg1);
+}
+
 export function StageToQuarantine(arg1) {
   return window['go']['bridge']['App']['StageToQuarantine'](arg1);
+}
+
+export function StartFullScan() {
+  return window['go']['bridge']['App']['StartFullScan']();
 }
 
 export function StartOverview(arg1) {

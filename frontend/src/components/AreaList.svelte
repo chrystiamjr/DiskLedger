@@ -1,5 +1,7 @@
 <script lang="ts">
   import {
+    breadcrumbLabel,
+    filterByMinDisplayMiB,
     formatAgeDays,
     formatBinaryBytes,
     formatElapsed,
@@ -23,6 +25,7 @@
     stagingBusy: boolean;
     includeLargeFiles: boolean;
     minFileMiB: number;
+    minDisplayMiB: number;
     onSelect: (obs: Observation) => void;
     onToggleCheck: (path: string, checked: boolean) => void;
     onClearChecks: () => void;
@@ -47,6 +50,7 @@
     stagingBusy,
     includeLargeFiles,
     minFileMiB,
+    minDisplayMiB,
     onSelect,
     onToggleCheck,
     onClearChecks,
@@ -58,8 +62,15 @@
     onChangeMinFileMiB
   }: Props = $props();
 
+  let showAllBelowMin = $state(false);
   let grouped = $derived(splitObservations(observations));
-  let measured = $derived(grouped.measured);
+  let filteredMeasured = $derived(
+    showAllBelowMin
+      ? { visible: grouped.measured, hiddenCount: 0 }
+      : filterByMinDisplayMiB(grouped.measured, minDisplayMiB)
+  );
+  let measured = $derived(filteredMeasured.visible);
+  let hiddenSmallCount = $derived(filteredMeasured.hiddenCount);
   let attention = $derived(grouped.attention);
 
   let maxBytes = $derived.by(() => {
@@ -169,13 +180,14 @@
             <button
               type="button"
               class="crumb-link mono"
+              title={shortenHomePath(crumb, homeDir)}
               onclick={() => onNavigateBreadcrumb(index)}
             >
-              {shortenHomePath(crumb, homeDir)}
+              {breadcrumbLabel(crumb, homeDir)}
             </button>
           {:else}
             <span class="crumb-current mono" title={crumb}>
-              {shortenHomePath(crumb, homeDir)}
+              {breadcrumbLabel(crumb, homeDir)}
             </span>
           {/if}
         {/each}
@@ -226,6 +238,11 @@
         {:else}
           {measured.length}/{measured.length + attention.length} áreas concluídas · espaço ocupado não soma nem garante recuperação
         {/if}
+        {#if hiddenSmallCount > 0}
+          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = true)}>+{hiddenSmallCount} &lt; {minDisplayMiB} MiB</button>
+        {:else if showAllBelowMin && minDisplayMiB > 0}
+          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>ocultar &lt; {minDisplayMiB} MiB</button>
+        {/if}
       </span>
     </div>
   </div>
@@ -250,7 +267,7 @@
         {:else if mode === "dumps"}
           <p class="empty-title">Nenhum dump .hprof encontrado.</p>
           <p class="empty-sub">
-            Nenhum arquivo corresponde às pastas e filtros definidos em <span class="mono">config.conf</span>.
+            Nenhum arquivo corresponde às pastas e filtros definidos em Configurações.
           </p>
         {:else if drillStack.length > 0}
           <p class="empty-title">Pasta sem itens listáveis.</p>

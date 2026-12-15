@@ -51,24 +51,28 @@ type Observation struct {
 	App            string            `json:"app"`
 	ModTimeUnix    int64             `json:"modTimeUnix"`
 	CanDrill       bool              `json:"canDrill"`
+	Source         string            `json:"source,omitempty"`
 }
 
-// ProgressEvent reports incremental progress during Overview or InspectRoot scans.
+// ProgressEvent reports incremental progress during Overview, FullScan, or InspectRoot scans.
 type ProgressEvent struct {
 	Completed   int    `json:"completed"`
 	Total       int    `json:"total"`
 	CurrentPath string `json:"currentPath"`
 	ElapsedMs   int64  `json:"elapsedMs"`
+	Phase       string `json:"phase,omitempty"`
+	Percent     int    `json:"percent"`
 }
 
 // Options configures concurrency, time budgets, and traversal limits.
 type Options struct {
-	Workers      int           `json:"workers"`
-	Timeout      time.Duration `json:"timeout"`
-	Budget       time.Duration `json:"budget"`
-	IncludeFiles bool          `json:"includeFiles"`
-	MinFileBytes int64         `json:"minFileBytes"`
-	MaxChildren  int           `json:"maxChildren"`
-	MaxFiles     int           `json:"maxFiles"`
-	HomeDir      string        `json:"homeDir"`
+	Workers          int           `json:"workers"`
+	Timeout          time.Duration `json:"timeout"`
+	Budget           time.Duration `json:"budget"`
+	IncludeFiles     bool          `json:"includeFiles"`
+	MinFileBytes     int64         `json:"minFileBytes"`
+	MaxChildren      int           `json:"maxChildren"`
+	MaxFiles         int           `json:"maxFiles"`
+	HomeDir          string        `json:"homeDir"`
+	ExcludedPatterns []string      `json:"excludedPatterns,omitempty"`
 }

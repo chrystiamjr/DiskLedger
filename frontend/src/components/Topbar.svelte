@@ -8,6 +8,7 @@
     quarantineCount: number;
     quarantineBytes: number;
     isScanning: boolean;
+    hasScanned: boolean;
     resolvedTheme: ThemeMode;
     onSelectTab: (tab: ActiveTab) => void;
     onRescan: () => void;
@@ -21,6 +22,7 @@
     quarantineCount,
     quarantineBytes,
     isScanning,
+    hasScanned,
     resolvedTheme,
     onSelectTab,
     onRescan,
@@ -47,7 +49,7 @@
 
 <header class="topbar">
   <div class="topbar-left">
-    <span class="app-title">heap-sweeper</span>
+    <span class="app-title">DiskLedger</span>
     <div class="segmented" role="tablist" aria-label="Modos de visualização">
       <button
         type="button"
@@ -82,6 +84,16 @@
           {quarantinePillText}
         </span>
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "settings"}
+        class="seg-btn"
+        class:active={activeTab === "settings"}
+        onclick={() => onSelectTab("settings")}
+      >
+        Configurações
+      </button>
     </div>
   </div>
 
@@ -107,8 +119,8 @@
 
     {#if isScanning}
       <button type="button" class="btn" onclick={onCancel}>Parar</button>
-    {:else}
-      <button type="button" class="btn" onclick={onRescan}>Reescanear</button>
+    {:else if hasScanned && activeTab !== "settings"}
+      <button type="button" class="btn" onclick={onRescan}>Nova varredura</button>
     {/if}
   </div>
 </header>

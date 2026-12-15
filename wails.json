@@ -1,12 +1,18 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "heap-sweeper",
-  "outputfilename": "heap-sweeper",
+  "name": "DiskLedger",
+  "outputfilename": "DiskLedger",
   "frontend:install": "pnpm install",
   "frontend:build": "pnpm run build",
   "frontend:dev:watcher": "pnpm run dev",
   "frontend:dev:serverUrl": "auto",
   "author": {
     "name": "envolvosystems"
+  },
+  "info": {
+    "companyName": "envolvosystems",
+    "productName": "DiskLedger",
+    "productVersion": "1.1.0",
+    "comments": "Safe macOS storage diagnostics and two-stage reversible quarantine."
   }
 }

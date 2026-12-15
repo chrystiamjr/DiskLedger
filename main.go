@@ -19,7 +19,7 @@ func main() {
 	app := bridge.NewApp()
 
 	err := wails.Run(&options.App{
-		Title:     "heap-sweeper",
+		Title:     "DiskLedger",
 		Width:     1120,
 		Height:    700,
 		MinWidth:  960,
@@ -40,7 +40,7 @@ func main() {
 			WindowIsTranslucent:          false,
 			DisableEscapeExitsFullscreen: true,
 			About: &mac.AboutInfo{
-				Title:   "heap-sweeper",
+				Title:   "DiskLedger",
 				Message: "Safe macOS storage diagnostics and two-stage quarantine.",
 			},
 		},

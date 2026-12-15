@@ -12,7 +12,9 @@ import {
   pathsOverlap,
   hasOverlappingPaths,
   toggleNonOverlappingPath,
-  pruneOverlappingPaths
+  pruneOverlappingPaths,
+  breadcrumbLabel,
+  filterByMinDisplayMiB
 } from "./format";
 import type { Observation } from "./types";
 
@@ -266,5 +268,26 @@ describe("path overlap helpers", () => {
       "/Users/alice/.gradle/caches",
       "/Users/alice/.npm/_cacache"
     ]);
+  });
+});
+
+describe("breadcrumbLabel", () => {
+  it("extracts concise leaf folder names while preserving root and home", () => {
+    expect(
+      breadcrumbLabel("/Users/alice/Library/Containers/com.docker.docker/Data/vms", "/Users/alice")
+    ).toBe("vms");
+    expect(breadcrumbLabel("/Users/alice", "/Users/alice")).toBe("~");
+    expect(breadcrumbLabel("/", "/Users/alice")).toBe("/");
+  });
+});
+
+describe("filterByMinDisplayMiB", () => {
+  it("hides only measured items below threshold when minDisplayMiB > 0", () => {
+    const small = makeObs({ path: "/a", allocatedBytes: 5 * 1024 * 1024 });
+    const big = makeObs({ path: "/b", allocatedBytes: 200 * 1024 * 1024 });
+    const res = filterByMinDisplayMiB([small, big], 50);
+    expect(res.visible.map((x) => x.path)).toEqual(["/b"]);
+    expect(res.hiddenCount).toBe(1);
+    expect(filterByMinDisplayMiB([small, big], 0).hiddenCount).toBe(0);
   });
 });

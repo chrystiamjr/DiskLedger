@@ -66,13 +66,15 @@ type Options struct {
 	HomeDir        string
 	StateDir       string
 	ConfigPath     string
+	SettingsPath   string
 	VolumePath     string
 	Emitter        Emitter
 	DefaultRootsFn func(homeDir string) []string
 	RevealFn       func(path string) error
+	SelectDirFn    func(title string) (string, error)
 }
 
-// App exposes heap-sweeper's scanning, quarantine, and system inspection operations
+// App exposes DiskLedger's scanning, settings, quarantine, and system inspection operations
 // to the Wails v2 frontend.
 type App struct {
 	mu           sync.Mutex
@@ -88,10 +90,13 @@ type App struct {
 	homeDir        string
 	stateDir       string
 	configPath     string
+	settingsPath   string
 	volumePath     string
 	quarantine     *quarantine.Manager
 	defaultRootsFn func(homeDir string) []string
+	customRootsFn  bool
 	revealFn       func(path string) error
+	selectDirFn    func(title string) (string, error)
 }
 
 // NewApp constructs an App using standard macOS/XDG home, config, and state directories.
@@ -114,9 +119,9 @@ func NewAppWithOptions(opts Options) *App {
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
 		if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
-			stateDir = filepath.Join(xdgState, "heap-sweeper")
+			stateDir = filepath.Join(xdgState, "diskledger")
 		} else if homeDir != "" {
-			stateDir = filepath.Join(homeDir, ".local", "state", "heap-sweeper")
+			stateDir = filepath.Join(homeDir, ".local", "state", "diskledger")
 		}
 	}
 	if stateDir != "" {
@@ -135,6 +140,18 @@ func NewAppWithOptions(opts Options) *App {
 		configPath = filepath.Clean(configPath)
 	}
 
+	settingsPath := strings.TrimSpace(opts.SettingsPath)
+	if settingsPath == "" {
+		if xdgConfig := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgConfig != "" {
+			settingsPath = filepath.Join(xdgConfig, "diskledger", "settings.json")
+		} else if homeDir != "" {
+			settingsPath = filepath.Join(homeDir, ".config", "diskledger", "settings.json")
+		}
+	}
+	if settingsPath != "" {
+		settingsPath = filepath.Clean(settingsPath)
+	}
+
 	volumePath := strings.TrimSpace(opts.VolumePath)
 	if volumePath == "" {
 		if homeDir != "" {
@@ -145,6 +162,7 @@ func NewAppWithOptions(opts Options) *App {
 	}
 	volumePath = filepath.Clean(volumePath)
 
+	customRootsFn := opts.DefaultRootsFn != nil
 	defaultRootsFn := opts.DefaultRootsFn
 	if defaultRootsFn == nil {
 		defaultRootsFn = scanner.DefaultMacRoots
@@ -160,10 +178,13 @@ func NewAppWithOptions(opts Options) *App {
 		homeDir:        homeDir,
 		stateDir:       stateDir,
 		configPath:     configPath,
+		settingsPath:   settingsPath,
 		volumePath:     volumePath,
 		quarantine:     quarantine.NewManager(stateDir, homeDir),
 		defaultRootsFn: defaultRootsFn,
+		customRootsFn:  customRootsFn,
 		revealFn:       revealFn,
+		selectDirFn:    opts.SelectDirFn,
 	}
 }
 
@@ -187,6 +208,193 @@ func (a *App) Shutdown(_ context.Context) {
 // GetVolumeInfo returns capacity metrics for the volume hosting the user's home directory.
 func (a *App) GetVolumeInfo() (scanner.VolumeInfo, error) {
 	return scanner.VolumeSnapshot(a.volumePath)
+}
+
+// GetSettings returns the current persistent scan settings (seeding from legacy config.conf if needed).
+func (a *App) GetSettings() (config.Settings, error) {
+	return config.LoadSettings(a.settingsPath, a.configPath, a.homeDir)
+}
+
+// SaveSettings validates and persists updated scan settings to settings.json.
+func (a *App) SaveSettings(s config.Settings) (config.Settings, error) {
+	return config.SaveSettings(a.settingsPath, s, a.homeDir)
+}
+
+// ResetSettings restores default scan settings and persists them to settings.json.
+func (a *App) ResetSettings() (config.Settings, error) {
+	return config.SaveSettings(a.settingsPath, config.DefaultSettings(a.homeDir), a.homeDir)
+}
+
+// SelectDirectory opens a native macOS folder picker and returns the chosen path (empty if cancelled).
+func (a *App) SelectDirectory(title string) (string, error) {
+	if strings.TrimSpace(title) == "" {
+		title = "Selecionar pasta para varredura"
+	}
+	if a.selectDirFn != nil {
+		return a.selectDirFn(title)
+	}
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return "", errors.New("window context unavailable")
+	}
+	return wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
+		Title:            title,
+		DefaultDirectory: a.homeDir,
+	})
+}
+
+// StartFullScan runs the unified user-triggered scan using saved Settings:
+// Phase 1 measures selected storage areas (depth 0 or 1); Phase 2 scans *.hprof dumps if enabled.
+func (a *App) StartFullScan() error {
+	settings, err := a.GetSettings()
+	if err != nil {
+		return fmt.Errorf("load settings: %w", err)
+	}
+
+	var roots []string
+	if a.customRootsFn {
+		roots = a.defaultRootsFn(a.homeDir)
+	} else {
+		roots = scanner.RootsForSettings(a.homeDir, settings)
+	}
+
+	budget := time.Duration(settings.BudgetSeconds) * time.Second
+	timeout := time.Duration(settings.AreaTimeoutSeconds) * time.Second
+	if budget < timeout {
+		timeout = budget
+	}
+
+	opts := scanner.Options{
+		Budget:           budget,
+		Timeout:          timeout,
+		MaxChildren:      settings.MaxChildren,
+		MinFileBytes:     int64(settings.LargeFileMiB) * 1024 * 1024,
+		HomeDir:          a.homeDir,
+		ExcludedPatterns: settings.ExcludedPatterns,
+	}
+
+	includeDumps := settings.Presets.HprofDumps
+	overviewWeight := 100
+	if includeDumps {
+		overviewWeight = 80
+	}
+
+	return a.beginScan("full", "", func(
+		ctx context.Context,
+		emitObs func(scanner.Observation),
+		emitProg func(scanner.ProgressEvent),
+	) (int, error) {
+		start := time.Now()
+		totalCount := 0
+
+		if len(roots) > 0 {
+			emitProg(scanner.ProgressEvent{
+				Completed:   0,
+				Total:       len(roots),
+				CurrentPath: "",
+				ElapsedMs:   0,
+				Phase:       "overview",
+				Percent:     2,
+			})
+
+			emitOverviewObs := func(obs scanner.Observation) {
+				obs.Source = "overview"
+				emitObs(obs)
+			}
+
+			if settings.OverviewDepth == 1 {
+				perRootBudget := budget / time.Duration(len(roots))
+				if perRootBudget < time.Second {
+					perRootBudget = time.Second
+				}
+				rootOpts := opts
+				rootOpts.Budget = perRootBudget
+				rootOpts.IncludeFiles = settings.IncludeLargeFilesByDefault
+				for idx, root := range roots {
+					if ctx.Err() != nil {
+						return totalCount, ctx.Err()
+					}
+					obs, _ := scanner.InspectRoot(ctx, root, rootOpts, emitOverviewObs, nil)
+					totalCount += len(obs)
+					pct := ((idx + 1) * overviewWeight) / len(roots)
+					emitProg(scanner.ProgressEvent{
+						Completed:   idx + 1,
+						Total:       len(roots),
+						CurrentPath: root,
+						ElapsedMs:   time.Since(start).Milliseconds(),
+						Phase:       "overview",
+						Percent:     pct,
+					})
+				}
+			} else {
+				obs, err := scanner.Overview(ctx, roots, opts, emitOverviewObs, func(p scanner.ProgressEvent) {
+					pct := 2
+					if p.Total > 0 {
+						pct = (p.Completed * overviewWeight) / p.Total
+						if pct < 2 {
+							pct = 2
+						}
+					}
+					p.Phase = "overview"
+					p.Percent = pct
+					emitProg(p)
+				})
+				totalCount += len(obs)
+				if err != nil && errors.Is(err, context.Canceled) {
+					return totalCount, err
+				}
+			}
+		}
+
+		if includeDumps && ctx.Err() == nil {
+			emitProg(scanner.ProgressEvent{
+				Completed:   0,
+				Total:       0,
+				CurrentPath: "",
+				ElapsedMs:   time.Since(start).Milliseconds(),
+				Phase:       "dumps",
+				Percent:     overviewWeight,
+			})
+			var excludedPaths []string
+			if a.stateDir != "" {
+				excludedPaths = append(excludedPaths, a.stateDir)
+			}
+			foundDumps := 0
+			dumpObs, err := scanner.ScanDumps(ctx, settings.ToDumpConfig(), a.homeDir, func(item scanner.Observation) {
+				foundDumps++
+				item.Source = "dumps"
+				emitObs(item)
+				pct := overviewWeight + min(19, foundDumps*2)
+				emitProg(scanner.ProgressEvent{
+					Completed:   foundDumps,
+					Total:       foundDumps,
+					CurrentPath: item.Path,
+					ElapsedMs:   time.Since(start).Milliseconds(),
+					Phase:       "dumps",
+					Percent:     pct,
+				})
+			}, excludedPaths...)
+			totalCount += len(dumpObs)
+			if err != nil && errors.Is(err, context.Canceled) {
+				return totalCount, err
+			}
+		}
+
+		if ctx.Err() == nil {
+			emitProg(scanner.ProgressEvent{
+				Completed:   len(roots),
+				Total:       len(roots),
+				CurrentPath: "",
+				ElapsedMs:   time.Since(start).Milliseconds(),
+				Phase:       "done",
+				Percent:     100,
+			})
+		}
+
+		return totalCount, ctx.Err()
+	})
 }
 
 // StartOverview cancels any active scan and asynchronously measures the preset macOS storage areas.
@@ -234,11 +442,17 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		return fmt.Errorf("inspect root %q: %w", cleanRoot, err)
 	}
 
+	settings, _ := a.GetSettings()
 	budget := defaultInspectBudget
 	if budgetSeconds > 0 {
 		budget = time.Duration(budgetSeconds) * time.Second
+	} else if settings.BudgetSeconds > 0 {
+		budget = time.Duration(settings.BudgetSeconds) * time.Second
 	}
 	timeout := defaultAreaTimeout
+	if settings.AreaTimeoutSeconds > 0 {
+		timeout = time.Duration(settings.AreaTimeoutSeconds) * time.Second
+	}
 	if budget < timeout {
 		timeout = budget
 	}
@@ -246,14 +460,18 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 	var minFileBytes int64
 	if minFileMiB > 0 {
 		minFileBytes = int64(minFileMiB) * 1024 * 1024
+	} else if settings.LargeFileMiB > 0 {
+		minFileBytes = int64(settings.LargeFileMiB) * 1024 * 1024
 	}
 
 	opts := scanner.Options{
-		Budget:       budget,
-		Timeout:      timeout,
-		IncludeFiles: includeFiles,
-		MinFileBytes: minFileBytes,
-		HomeDir:      a.homeDir,
+		Budget:           budget,
+		Timeout:          timeout,
+		IncludeFiles:     includeFiles,
+		MinFileBytes:     minFileBytes,
+		MaxChildren:      settings.MaxChildren,
+		HomeDir:          a.homeDir,
+		ExcludedPatterns: settings.ExcludedPatterns,
 	}
 
 	return a.beginScan("inspect", cleanRoot, func(
@@ -317,12 +535,13 @@ func (a *App) CancelScan() {
 	}
 }
 
-// ScanDumps loads config.conf and asynchronously searches for matching *.hprof heap dumps.
+// ScanDumps loads current settings (or legacy config.conf) and asynchronously searches for matching *.hprof heap dumps.
 func (a *App) ScanDumps() error {
-	cfg, err := config.Load(a.configPath, a.homeDir)
+	settings, err := a.GetSettings()
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return fmt.Errorf("load settings: %w", err)
 	}
+	cfg := settings.ToDumpConfig()
 
 	return a.beginScan("dumps", "", func(
 		ctx context.Context,

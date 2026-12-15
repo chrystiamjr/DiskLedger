@@ -2,21 +2,28 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
+    GetSettings,
     GetVolumeInfo,
     InspectRoot,
     ListQuarantine,
     PurgeQuarantine,
+    ResetSettings,
     RestoreFromQuarantine,
     RetryArea,
     RevealInFinder,
+    SaveSettings,
     ScanDumps,
+    SelectDirectory,
     StageToQuarantine,
-    StartOverview
+    StartFullScan
   } from "../wailsjs/go/bridge/App";
+  import { config as wailsConfig } from "../wailsjs/go/models";
   import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
   import Inspector from "./components/Inspector.svelte";
   import QuarantineView from "./components/QuarantineView.svelte";
+  import ScanHub from "./components/ScanHub.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
   import Topbar from "./components/Topbar.svelte";
   import {
     formatQuarantineError,
@@ -39,17 +46,21 @@
     QuarantineEntry,
     ScanDoneEvent,
     ScanMode,
+    Settings,
     ThemeMode,
     VolumeInfo
   } from "./lib/types";
 
-  const DEFAULT_OVERVIEW_BUDGET = 30;
   const DEFAULT_INSPECT_BUDGET = 30;
 
   let activeTab = $state<ActiveTab>("overview");
   let volumeInfo = $state<VolumeInfo | null>(null);
   let homeDir = $state("");
+  let settings = $state<Settings | null>(null);
+  let savingSettings = $state(false);
+  let settingsError = $state<string | null>(null);
 
+  let hasScanned = $state(false);
   let overviewObservations = $state<Observation[]>([]);
   let inspectObservations = $state<Observation[]>([]);
   let dumpsObservations = $state<Observation[]>([]);
@@ -149,25 +160,95 @@
     }
   }
 
-  async function startOverviewScan() {
+  async function loadSettings() {
+    try {
+      const loaded = await GetSettings();
+      if (loaded) {
+        settings = loaded as unknown as Settings;
+        includeLargeFiles = loaded.includeLargeFilesByDefault;
+        minFileMiB = loaded.largeFileMiB || 100;
+      }
+    } catch (err) {
+      settingsError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function handleSaveSettings(next: Settings) {
+    savingSettings = true;
+    settingsError = null;
+    try {
+      const saved = await SaveSettings(wailsConfig.Settings.createFrom(next));
+      settings = saved as unknown as Settings;
+      includeLargeFiles = saved.includeLargeFilesByDefault;
+      minFileMiB = saved.largeFileMiB || 100;
+      showToast(
+        hasScanned
+          ? "Configurações salvas — clique em Nova varredura para aplicar"
+          : "Configurações salvas"
+      );
+      activeTab = "overview";
+    } catch (err) {
+      settingsError = err instanceof Error ? err.message : String(err);
+    } finally {
+      savingSettings = false;
+    }
+  }
+
+  async function handleResetSettings() {
+    savingSettings = true;
+    settingsError = null;
+    try {
+      const reset = await ResetSettings();
+      settings = reset as unknown as Settings;
+      includeLargeFiles = reset.includeLargeFilesByDefault;
+      minFileMiB = reset.largeFileMiB || 100;
+      showToast("Configurações restauradas para o padrão");
+    } catch (err) {
+      settingsError = err instanceof Error ? err.message : String(err);
+    } finally {
+      savingSettings = false;
+    }
+  }
+
+  async function handleSelectDirectory(): Promise<string> {
+    try {
+      const chosen = await SelectDirectory("Selecionar pasta para varredura");
+      return chosen ?? "";
+    } catch (err) {
+      showToast(`Erro ao selecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+      return "";
+    }
+  }
+
+  async function startFullScan() {
     const prevMode = activeScanMode;
     const prevRoot = activeScanRoot;
     const prevRetryingPath = retryingPath;
     const prevRetryOrigin = retryOrigin;
+    activeTab = "overview";
     drillStack = [];
     checkedPaths = new Set();
     selectedPath = null;
     overviewObservations = [];
-    progress = null;
+    dumpsObservations = [];
+    dumpsScannedOnce = settings?.presets.hprofDumps ?? true;
+    progress = {
+      completed: 0,
+      total: 0,
+      currentPath: "",
+      elapsedMs: 0,
+      phase: "overview",
+      percent: 2
+    };
     retryingPath = null;
     retryOrigin = null;
     userCancelled = false;
-    activeScanMode = "overview";
+    activeScanMode = "full";
     activeScanRoot = "";
     inFlightScans += 1;
     isScanning = true;
     try {
-      await StartOverview(DEFAULT_OVERVIEW_BUDGET);
+      await StartFullScan();
     } catch (err) {
       inFlightScans = Math.max(0, inFlightScans - 1);
       if (inFlightScans === 0) {
@@ -182,7 +263,7 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao iniciar diagnóstico: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Erro ao iniciar varredura: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -210,7 +291,12 @@
     inFlightScans += 1;
     isScanning = true;
     try {
-      await InspectRoot(rootPath, includeLargeFiles, minFileMiB, DEFAULT_INSPECT_BUDGET);
+      await InspectRoot(
+        rootPath,
+        includeLargeFiles,
+        minFileMiB,
+        settings?.budgetSeconds || DEFAULT_INSPECT_BUDGET
+      );
     } catch (err) {
       drillStack = prevDrillStack;
       inspectObservations = prevInspectObservations;
@@ -318,7 +404,7 @@
     checkedPaths = new Set();
 
     if (tab === "dumps") {
-      if (!dumpsScannedOnce) {
+      if (hasScanned && !dumpsScannedOnce) {
         void startDumpsScan();
       } else {
         selectedPath = dumpsObservations[0]?.path ?? null;
@@ -328,6 +414,9 @@
       selectedPath = list[0]?.path ?? null;
     } else if (tab === "quarantine") {
       void refreshQuarantine();
+    } else if (tab === "settings") {
+      settingsError = null;
+      if (!settings) void loadSettings();
     }
   }
 
@@ -345,7 +434,7 @@
     if (drillStack.length > 0) {
       void startInspectScan(drillStack[drillStack.length - 1]);
     } else {
-      void startOverviewScan();
+      void startFullScan();
     }
   }
 
@@ -523,7 +612,13 @@
             if (inferred) homeDir = inferred;
           }
 
-          if (activeScanMode === "dumps") {
+          if (activeScanMode === "full") {
+            if (obs.source === "dumps") {
+              dumpsObservations = upsertAndSortObservations(dumpsObservations, obs);
+            } else {
+              overviewObservations = upsertAndSortObservations(overviewObservations, obs);
+            }
+          } else if (activeScanMode === "dumps") {
             if (obs.category !== "possible_dump" && !obs.path.toLowerCase().endsWith(".hprof")) {
               return;
             }
@@ -587,6 +682,7 @@
             return;
           }
 
+          const finishedMode = activeScanMode || ev?.mode || null;
           const wasUserCancelled = userCancelled;
           userCancelled = false;
           isScanning = false;
@@ -594,6 +690,17 @@
           retryOrigin = null;
           activeScanMode = null;
           activeScanRoot = "";
+
+          if (finishedMode === "full") {
+            if (overviewObservations.length > 0 || dumpsObservations.length > 0 || !ev?.cancelled) {
+              hasScanned = true;
+              if (activeTab === "overview" && drillStack.length === 0) {
+                selectedPath = overviewObservations[0]?.path ?? null;
+              } else if (activeTab === "dumps") {
+                selectedPath = dumpsObservations[0]?.path ?? null;
+              }
+            }
+          }
 
           if (ev?.error) {
             showToast(`Varredura encerrada com erro: ${ev.error}`);
@@ -614,7 +721,7 @@
 
     void refreshVolumeInfo();
     void refreshQuarantine();
-    void startOverviewScan();
+    void loadSettings();
 
     return () => {
       mediaQuery.removeEventListener("change", onThemeMediaChange);
@@ -637,6 +744,7 @@
     quarantineCount={quarantineEntries.length}
     quarantineBytes={stagedQuarantineBytes}
     {isScanning}
+    {hasScanned}
     {resolvedTheme}
     onSelectTab={handleSelectTab}
     onRescan={handleRescan}
@@ -655,6 +763,31 @@
       onPurge={handlePurge}
       onDismissError={() => (quarantineError = null)}
     />
+  {:else if activeTab === "settings"}
+    {#if settings}
+      <SettingsView
+        {settings}
+        {homeDir}
+        saving={savingSettings}
+        errorMessage={settingsError}
+        onSave={handleSaveSettings}
+        onReset={handleResetSettings}
+        onSelectDirectory={handleSelectDirectory}
+      />
+    {/if}
+  {:else if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
+    <ScanHub
+      mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
+      {volumeInfo}
+      {settings}
+      {homeDir}
+      {progress}
+      overviewCount={overviewObservations.length}
+      dumpsCount={dumpsObservations.length}
+      onStartScan={startFullScan}
+      onStopScan={() => handleCancelScan(false)}
+      onOpenSettings={() => handleSelectTab("settings")}
+    />
   {:else}
     <main class="split">
       <section class="list-pane">
@@ -671,6 +804,7 @@
           {stagingBusy}
           {includeLargeFiles}
           {minFileMiB}
+          minDisplayMiB={settings?.minDisplayMiB ?? 0}
           onSelect={handleSelectObservation}
           onToggleCheck={handleToggleCheck}
           onClearChecks={handleClearChecks}

@@ -332,3 +332,32 @@ export function pruneOverlappingPaths(paths: Iterable<string>): string[] {
   }
   return kept;
 }
+
+export function breadcrumbLabel(path: string, homeDir: string): string {
+  const clean = normalizePath(path);
+  if (!clean || clean === "/") return "/";
+  const cleanHome = normalizePath(homeDir);
+  if (cleanHome && clean === cleanHome) return "~";
+  const idx = clean.lastIndexOf("/");
+  return idx >= 0 && idx < clean.length - 1 ? clean.slice(idx + 1) : clean;
+}
+
+export function filterByMinDisplayMiB(
+  measured: Observation[],
+  minDisplayMiB: number
+): { visible: Observation[]; hiddenCount: number } {
+  if (!Number.isFinite(minDisplayMiB) || minDisplayMiB <= 0) {
+    return { visible: measured, hiddenCount: 0 };
+  }
+  const thresholdBytes = minDisplayMiB * 1024 * 1024;
+  const visible: Observation[] = [];
+  let hiddenCount = 0;
+  for (const item of measured) {
+    if (item.allocatedBytes != null && item.allocatedBytes < thresholdBytes) {
+      hiddenCount++;
+    } else {
+      visible.push(item);
+    }
+  }
+  return { visible, hiddenCount };
+}

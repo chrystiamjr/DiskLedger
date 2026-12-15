@@ -53,6 +53,12 @@ type dirMeasureResult struct {
 // DefaultMacRoots returns the preset macOS developer storage areas
 // that exist on disk as non-symlink directories (or are TCC-protected).
 func DefaultMacRoots(homeDir string) []string {
+	return RootsForSettings(homeDir, config.DefaultSettings(homeDir))
+}
+
+// RootsForSettings returns the deduplicated list of existing non-symlink (or TCC-protected)
+// directories selected by the enabled presets and CustomRoots in s.
+func RootsForSettings(homeDir string, s config.Settings) []string {
 	if strings.TrimSpace(homeDir) == "" {
 		if h, err := os.UserHomeDir(); err == nil {
 			homeDir = h
@@ -63,43 +69,74 @@ func DefaultMacRoots(homeDir string) []string {
 		cleanHome = filepath.Clean(homeDir)
 	}
 
-	candidates := make([]string, 0, 16)
-	if cleanHome != "" {
-		candidates = append(candidates,
-			filepath.Join(cleanHome, "Library/Containers/com.docker.docker"),
-			filepath.Join(cleanHome, "Library/Developer/CoreSimulator"),
-		)
+	candidates := make([]string, 0, 16+len(s.CustomRoots))
+	if s.Presets.Docker && cleanHome != "" {
+		candidates = append(candidates, filepath.Join(cleanHome, "Library/Containers/com.docker.docker"))
 	}
-	candidates = append(candidates, "/Library/Developer/CoreSimulator")
-	if cleanHome != "" {
+	if s.Presets.Simulators {
+		if cleanHome != "" {
+			candidates = append(candidates, filepath.Join(cleanHome, "Library/Developer/CoreSimulator"))
+		}
+		candidates = append(candidates, "/Library/Developer/CoreSimulator")
+	}
+	if s.Presets.BuildCaches && cleanHome != "" {
 		candidates = append(candidates,
 			filepath.Join(cleanHome, ".gradle/caches"),
 			filepath.Join(cleanHome, ".gradle/wrapper/dists"),
 			filepath.Join(cleanHome, ".npm/_cacache"),
 			filepath.Join(cleanHome, ".npm/_npx"),
-			filepath.Join(cleanHome, ".cache"),
 			filepath.Join(cleanHome, ".yarn"),
 			filepath.Join(cleanHome, ".nvm"),
-			filepath.Join(cleanHome, ".local"),
 			filepath.Join(cleanHome, ".pub-cache"),
+		)
+	}
+	if s.Presets.UserCaches && cleanHome != "" {
+		candidates = append(candidates,
+			filepath.Join(cleanHome, ".cache"),
+			filepath.Join(cleanHome, ".local"),
+			filepath.Join(cleanHome, "Library/Caches"),
+		)
+	}
+	if s.Presets.PersonalFolders && cleanHome != "" {
+		candidates = append(candidates,
 			filepath.Join(cleanHome, "Downloads"),
 			filepath.Join(cleanHome, "Workspace"),
 		)
 	}
-	candidates = append(candidates, "/Applications")
-	if cleanHome != "" {
-		candidates = append(candidates, filepath.Join(cleanHome, "Library/Caches"))
+	if s.Presets.Applications {
+		candidates = append(candidates, "/Applications")
+	}
+	for _, custom := range s.CustomRoots {
+		custom = strings.TrimSpace(custom)
+		if custom == "" {
+			continue
+		}
+		if cleanHome != "" {
+			if custom == "~" {
+				custom = cleanHome
+			} else if strings.HasPrefix(custom, "~/") {
+				custom = filepath.Join(cleanHome, custom[2:])
+			}
+			custom = strings.ReplaceAll(custom, "$HOME", cleanHome)
+		}
+		candidates = append(candidates, filepath.Clean(custom))
 	}
 
+	seen := make(map[string]struct{}, len(candidates))
 	roots := make([]string, 0, len(candidates))
 	for _, p := range candidates {
 		if p == "" {
 			continue
 		}
-		info, err := os.Lstat(p)
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		info, err := os.Lstat(clean)
 		if err != nil {
 			if isPermissionErr(err) {
-				roots = append(roots, p)
+				roots = append(roots, clean)
 			}
 			continue
 		}
@@ -107,11 +144,13 @@ func DefaultMacRoots(homeDir string) []string {
 			continue
 		}
 		if info.IsDir() {
-			roots = append(roots, p)
+			roots = append(roots, clean)
 		}
 	}
 
-	if len(roots) == 0 && cleanHome != "" {
+	if len(roots) == 0 && cleanHome != "" && len(s.CustomRoots) == 0 &&
+		(s.Presets.Docker || s.Presets.Simulators || s.Presets.Applications ||
+			s.Presets.BuildCaches || s.Presets.UserCaches || s.Presets.PersonalFolders) {
 		return []string{cleanHome}
 	}
 	return roots
@@ -1053,6 +1092,9 @@ func findLargeFiles(
 			}
 
 			entryPath := filepath.Join(curDir, entry.Name())
+			if len(opts.ExcludedPatterns) > 0 && matchesExcluded(entryPath, entry.Name(), opts.ExcludedPatterns) {
+				continue
+			}
 			info, err := os.Lstat(entryPath)
 			if err != nil {
 				continue
@@ -1334,7 +1376,9 @@ func normalizeExcludedPrefixes(homeDir string, excludedPaths []string) []string 
 		}
 	}
 	if strings.TrimSpace(homeDir) != "" {
-		add(filepath.Join(filepath.Clean(homeDir), ".local", "state", "heap-sweeper"))
+		cleanHome := filepath.Clean(homeDir)
+		add(filepath.Join(cleanHome, ".local", "state", "diskledger"))
+		add(filepath.Join(cleanHome, ".local", "state", "heap-sweeper"))
 	}
 	for _, p := range excludedPaths {
 		add(p)

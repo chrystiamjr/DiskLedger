@@ -1,3 +1,88 @@
+export namespace config {
+	
+	export class PresetToggles {
+	    docker: boolean;
+	    simulators: boolean;
+	    applications: boolean;
+	    buildCaches: boolean;
+	    userCaches: boolean;
+	    personalFolders: boolean;
+	    hprofDumps: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new PresetToggles(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.docker = source["docker"];
+	        this.simulators = source["simulators"];
+	        this.applications = source["applications"];
+	        this.buildCaches = source["buildCaches"];
+	        this.userCaches = source["userCaches"];
+	        this.personalFolders = source["personalFolders"];
+	        this.hprofDumps = source["hprofDumps"];
+	    }
+	}
+	export class Settings {
+	    presets: PresetToggles;
+	    customRoots: string[];
+	    dumpScanFolders: string[];
+	    excludedPatterns: string[];
+	    budgetSeconds: number;
+	    areaTimeoutSeconds: number;
+	    overviewDepth: number;
+	    maxChildren: number;
+	    minDisplayMiB: number;
+	    largeFileMiB: number;
+	    includeLargeFilesByDefault: boolean;
+	    dumpMinSizeMB: number;
+	    dumpMinAgeDays: number;
+	    appDetection: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.presets = this.convertValues(source["presets"], PresetToggles);
+	        this.customRoots = source["customRoots"];
+	        this.dumpScanFolders = source["dumpScanFolders"];
+	        this.excludedPatterns = source["excludedPatterns"];
+	        this.budgetSeconds = source["budgetSeconds"];
+	        this.areaTimeoutSeconds = source["areaTimeoutSeconds"];
+	        this.overviewDepth = source["overviewDepth"];
+	        this.maxChildren = source["maxChildren"];
+	        this.minDisplayMiB = source["minDisplayMiB"];
+	        this.largeFileMiB = source["largeFileMiB"];
+	        this.includeLargeFilesByDefault = source["includeLargeFilesByDefault"];
+	        this.dumpMinSizeMB = source["dumpMinSizeMB"];
+	        this.dumpMinAgeDays = source["dumpMinAgeDays"];
+	        this.appDetection = source["appDetection"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace quarantine {
 	
 	export class Entry {

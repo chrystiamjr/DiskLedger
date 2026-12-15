@@ -47,6 +47,7 @@ export interface Observation {
   app: string;
   modTimeUnix: number;
   canDrill: boolean;
+  source?: string;
 }
 
 export interface ProgressEvent {
@@ -54,6 +55,8 @@ export interface ProgressEvent {
   total: number;
   currentPath: string;
   elapsedMs: number;
+  phase?: string;
+  percent?: number;
 }
 
 export interface ScanDoneEvent {
@@ -85,8 +88,35 @@ export interface QuarantineEntry {
   status: string;
 }
 
-export type ActiveTab = "overview" | "dumps" | "quarantine";
+export interface PresetToggles {
+  docker: boolean;
+  simulators: boolean;
+  applications: boolean;
+  buildCaches: boolean;
+  userCaches: boolean;
+  personalFolders: boolean;
+  hprofDumps: boolean;
+}
 
-export type ScanMode = "overview" | "inspect" | "retry" | "dumps";
+export interface Settings {
+  presets: PresetToggles;
+  customRoots: string[];
+  dumpScanFolders: string[];
+  excludedPatterns: string[];
+  budgetSeconds: number;
+  areaTimeoutSeconds: number;
+  overviewDepth: number;
+  maxChildren: number;
+  minDisplayMiB: number;
+  largeFileMiB: number;
+  includeLargeFilesByDefault: boolean;
+  dumpMinSizeMB: number;
+  dumpMinAgeDays: number;
+  appDetection: boolean;
+}
+
+export type ActiveTab = "overview" | "dumps" | "quarantine" | "settings";
+
+export type ScanMode = "full" | "overview" | "inspect" | "retry" | "dumps";
 
 export type ThemeMode = "light" | "dark";
