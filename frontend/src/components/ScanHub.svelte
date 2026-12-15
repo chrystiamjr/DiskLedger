@@ -44,11 +44,7 @@
 
   let isIndeterminate = $derived(mode === "scanning" && (!progress || (progress.percent ?? 0) <= 2));
 
-  let dashOffset = $derived(
-    mode === "idle"
-      ? CIRCUMFERENCE * 0.78
-      : CIRCUMFERENCE * (1 - percent / 100)
-  );
+  let dashOffset = $derived(CIRCUMFERENCE * (1 - percent / 100));
 
   let phaseHeading = $derived.by(() => {
     if (mode === "idle") return "Pronto para analisar o espaço em disco";
@@ -119,15 +115,18 @@
         {/each}
       </g>
       <circle class="ring-track" cx="104" cy="104" r={RADIUS} />
-      <circle
-        class="ring-arc"
-        class:idle-arc={mode === "idle"}
-        cx="104"
-        cy="104"
-        r={RADIUS}
-        stroke-dasharray={CIRCUMFERENCE}
-        stroke-dashoffset={dashOffset}
-      />
+      {#if mode === "idle"}
+        <circle class="ring-idle" cx="104" cy="104" r={RADIUS} />
+      {:else}
+        <circle
+          class="ring-arc"
+          cx="104"
+          cy="104"
+          r={RADIUS}
+          stroke-dasharray={CIRCUMFERENCE}
+          stroke-dashoffset={dashOffset}
+        />
+      {/if}
     </svg>
 
     {#if mode === "idle"}
@@ -235,16 +234,24 @@
     stroke-width: 7;
   }
 
+  .ring-idle {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 7;
+    opacity: 0.4;
+    transition: opacity 0.15s ease;
+  }
+
+  .ring-container:hover .ring-idle {
+    opacity: 0.68;
+  }
+
   .ring-arc {
     fill: none;
     stroke: var(--accent);
     stroke-width: 7;
     stroke-linecap: round;
     transition: stroke-dashoffset 0.25s ease;
-  }
-
-  .ring-arc.idle-arc {
-    opacity: 0.55;
   }
 
   .ring-container.indeterminate .ring-svg {
