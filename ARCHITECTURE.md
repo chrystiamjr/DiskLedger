@@ -1,0 +1,51 @@
+# DiskLedger Architecture
+
+DiskLedger is a single-binary macOS desktop application built with **Go + Wails v2** on the backend and **Svelte 5 + TypeScript + Vite** on the frontend.
+
+## Design Principles
+
+1. **Single safety authority:** `internal/policy` is the sole decision point for whether a path is `quarantine`, `guided`, or `readonly`. The frontend only renders backend decisions and never overrides eligibility.
+2. **Read-only by default:** Launching the app performs zero filesystem scans and zero mutations. Scans start only when explicitly requested, and mutations occur only through the two-stage quarantine manager.
+3. **Fail-closed containment:** Scanning never follows symlinks or crosses mount points; staging verifies non-symlink status and bounded descendants for protected markers (`.git`, `.qcow2`, backups); purging verifies symlink-resolved containment inside the quarantine root.
+
+## Data Flow
+
+```mermaid
+flowchart LR
+  UI["Svelte 5 UI (frontend/)"] -- "Wails RPC" --> Bridge["internal/bridge (App)"]
+  Bridge -- "Events: scan:progress / scan:observation / scan:done / quarantine:updated" --> UI
+  Bridge --> Config["internal/config (settings.json / legacy config.conf)"]
+  Bridge --> Scanner["internal/scanner (APFS / TCC / .hprof)"]
+  Bridge --> Quarantine["internal/quarantine (manifest.jsonl / audit log)"]
+  Scanner --> Classify["internal/classify"]
+  Scanner --> Policy["internal/policy"]
+  Quarantine --> Classify
+  Quarantine --> Policy
+```
+
+## Module Layout
+
+### Go Backend
+
+- `main.go` — Wails v2 desktop entry point embedding `frontend/dist` and binding `bridge.App`.
+- `internal/bridge` — Wails-bound RPC layer (`StartFullScan`, `StartOverview`, `InspectRoot`, `RetryArea`, `ScanDumps`, `CancelScan`, `GetSettings`, `SaveSettings`, `ResetSettings`, `SelectDirectory`, `ListQuarantine`, `StageToQuarantine`, `RestoreFromQuarantine`, `PurgeQuarantine`, `GetVolumeInfo`, `RevealInFinder`) and event streaming.
+- `internal/scanner` — Bounded-worker concurrent filesystem scanner measuring APFS allocated blocks (`st_blocks * 512`) separately from logical size (`st_size`), deduplicating hard links by `(dev, ino)`, separating macOS TCC `permission_denied` from `timeout`, and discovering `.hprof` dumps while excluding quarantine state directories.
+- `internal/policy` — Fail-closed path classification (`Evaluate`) and stage-time deep guard (`EvaluateForStage`) checking symlinks, protected system/home roots, nested `.git`, Docker/VM disks, simulators, and backups.
+- `internal/quarantine` — Same-volume atomic `os.Rename` staging into `~/.local/state/diskledger/quarantine/<batch-id>/`, append-only JSONL manifest folding (`manifest.jsonl`), non-overwriting restore (`ErrDestinationExists`), containment-checked purge, legacy `~/.local/state/heap-sweeper` protection, and daily audit logs (`cleanup-YYYY-MM-DD.log`).
+- `internal/classify` — Storage category classification, review priority ordering, read-only inspection hints, and JVM `.hprof` originating app detection.
+- `internal/config` — Atomic `settings.json` persistence (`~/.config/diskledger/settings.json`), bounds/path validation, and read-only seeding from legacy `~/.config/heap-sweeper/config.conf`.
+
+### Frontend (`frontend/`)
+
+- `src/App.svelte` — Root state coordinator subscribing to Wails events (`scan:*`, `quarantine:updated`), managing tabs (`Visão Geral`, `Dumps .hprof`, `Quarentena`, `Configurações`), drill-down stack, and light/dark system theme.
+- `src/components/ScanHub.svelte` — Clean launch screen with uniform idle ring and SVG circular progress indicator (`%`, phase, live path, stop preserving partials).
+- `src/components/AreaList.svelte` — Proportional usage list with compact leaf breadcrumbs, `? Cores` legend popover, critical red bars/tags, non-overlapping multi-select, and attention/retry rows.
+- `src/components/Inspector.svelte` — Detail pane showing allocated vs. logical size, sparse-file and APFS notes, critical "do not delete" warnings, read-only guided commands, and quarantine actions.
+- `src/components/QuarantineView.svelte` — Reversible quarantine inventory with restore and explicit two-step purge confirmation.
+- `src/components/SettingsView.svelte` — Persistent preferences editor wired to `GetSettings`, `SaveSettings`, `ResetSettings`, and native macOS `SelectDirectory`.
+- `src/lib/` — Pure, unit-tested formatting, path-overlap, risk-warning, and scan-state helpers (`94%+` coverage).
+
+### Validation & Acceptance Tooling
+
+- `cmd/e2e-driver` — Isolated Go E2E driver exercising real `bridge`/`scanner`/`policy`/`quarantine` workflows inside temporary directories.
+- `scripts/` — Contract-driven validation runner (`verify-validation.mjs`), comparable coverage baseline builder (`prepare-validation-baseline.mjs`), immutable human-review verifier (`human-review-*.mjs`), and E2E contract validator (`scripts/e2e/`).
