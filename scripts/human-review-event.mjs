@@ -77,9 +77,20 @@ async function main() {
     return;
   }
 
+  const allowedTargets = new Set(
+    Array.isArray(config.targetBranches) && config.targetBranches.length > 0
+      ? config.targetBranches
+      : ["main"]
+  );
   const pull = await api.getPull(config.repository, prNumber);
-  if (pull.state !== "open" || pull.base?.ref !== "main" || pull.base?.repo?.full_name !== config.repository) {
-    console.log(`PR #${prNumber} is not an open PR targeting main on ${config.repository}; skipping.`);
+  if (
+    pull.state !== "open" ||
+    !allowedTargets.has(pull.base?.ref) ||
+    pull.base?.repo?.full_name !== config.repository
+  ) {
+    console.log(
+      `PR #${prNumber} is not an open PR targeting [${[...allowedTargets].join(", ")}] on ${config.repository}; skipping.`
+    );
     return;
   }
 

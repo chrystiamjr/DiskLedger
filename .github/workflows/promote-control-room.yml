@@ -1,0 +1,121 @@
+name: Promote Control Room
+
+on:
+  schedule:
+    # Every Friday at 16:00 America/Sao_Paulo (UTC-3 = 19:00 UTC)
+    - cron: "0 19 * * 5"
+  workflow_dispatch:
+    inputs:
+      override_bump:
+        description: "SemVer bump override (auto uses Conventional Commits)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: promote-control-room
+  cancel-in-progress: false
+
+jobs:
+  prepare-promotion:
+    name: Prepare Control Room Promotion PR
+    runs-on: ubuntu-latest
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+      next_tag: ${{ steps.plan.outputs.next_tag }}
+      release_sha: ${{ steps.push.outputs.release_sha }}
+    steps:
+      - name: Checkout control-room
+        uses: actions/checkout@v4
+        with:
+          ref: control-room
+          fetch-depth: 0
+
+      - name: Fetch main and tags
+        run: git fetch origin main --tags
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Analyze accumulated commits in control-room
+        id: plan
+        env:
+          OVERRIDE_BUMP: ${{ inputs.override_bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          node scripts/release-train.mjs plan \
+            --base origin/main \
+            --head origin/control-room \
+            --override "$OVERRIDE_BUMP" \
+            --out "$RUNNER_TEMP/release-plan.json" \
+            --pr-body-out "$RUNNER_TEMP/pr-body.md"
+          NEXT_TAG="$(node -e 'const p = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(p.next_tag || "");' "$RUNNER_TEMP/release-plan.json")"
+          if [[ -z "$NEXT_TAG" ]]; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "next_tag=" >> "$GITHUB_OUTPUT"
+            echo "No unreleased commits accumulated in control-room."
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            echo "next_tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update CHANGELOG.md on release/control-room branch
+        if: steps.plan.outputs.has_changes == 'true'
+        id: push
+        env:
+          NEXT_TAG: ${{ steps.plan.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          git checkout -B release/control-room origin/control-room
+          node scripts/release-train.mjs update-changelog \
+            --plan "$RUNNER_TEMP/release-plan.json" \
+            --changelog CHANGELOG.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ -n "$(git status --porcelain CHANGELOG.md)" ]]; then
+            git add CHANGELOG.md
+            git commit -m "chore(release): prepare ${NEXT_TAG} changelog"
+          fi
+          git push --force-with-lease origin release/control-room
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update Control Room -> main Pull Request
+        if: steps.plan.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TAG: ${{ steps.plan.outputs.next_tag }}
+        run: |
+          set -euo pipefail
+          EXISTING_PR="$(gh pr list --base main --head release/control-room --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$EXISTING_PR" ]]; then
+            gh pr edit "$EXISTING_PR" \
+              --title "release: ${NEXT_TAG}" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+            echo "Updated existing promotion PR #${EXISTING_PR}."
+          else
+            gh pr create \
+              --base main \
+              --head release/control-room \
+              --title "release: ${NEXT_TAG}" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+
+  verify-promotion:
+    needs: [prepare-promotion]
+    if: needs.prepare-promotion.outputs.has_changes == 'true'
+    uses: ./.github/workflows/quality-checks.yml
+    with:
+      ref: ${{ needs.prepare-promotion.outputs.release_sha }}
+      base_ref: origin/main
+      promotion_mode: true

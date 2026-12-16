@@ -1,6 +1,10 @@
 {
   "version": 1,
   "repository": "chrystiamjr/DiskLedger",
+  "targetBranches": [
+    "main",
+    "control-room"
+  ],
   "humanReviewers": [
     "chrystiamjr"
   ]
