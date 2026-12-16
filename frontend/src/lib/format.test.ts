@@ -1,0 +1,337 @@
+import { describe, it, expect } from "vitest";
+import {
+  formatBinaryBytes,
+  shortenHomePath,
+  inferHomeDirFromObservation,
+  upsertAndSortObservations,
+  splitObservations,
+  formatQuarantineError,
+  formatVolumeUsedPercent,
+  formatAgeDays,
+  formatElapsed,
+  pathsOverlap,
+  hasOverlappingPaths,
+  toggleNonOverlappingPath,
+  pruneOverlappingPaths,
+  breadcrumbLabel,
+  filterByMinDisplayMiB,
+  isCriticalProtected,
+  getCriticalWarning
+} from "./format";
+import type { Observation } from "./types";
+
+function makeObs(overrides: Partial<Observation> & { path: string }): Observation {
+  const { path, ...rest } = overrides;
+  return {
+    id: `directory:${path}`,
+    path,
+    displayPath: path,
+    kind: "directory",
+    status: "complete",
+    category: "cache_location",
+    risk: "medium",
+    reviewPriority: 0,
+    actionMode: "quarantine",
+    eligible: true,
+    hint: "Inspect cached packages",
+    guidedCommand: "",
+    detail: "",
+    allocatedBytes: 1024 * 1024,
+    logicalBytes: null,
+    hardLinks: 0,
+    app: "",
+    modTimeUnix: 0,
+    canDrill: true,
+    ...rest
+  };
+}
+
+describe("formatBinaryBytes", () => {
+  it("formats null as pending dash and bytes in binary units", () => {
+    expect(formatBinaryBytes(null)).toBe("—");
+    expect(formatBinaryBytes(undefined)).toBe("—");
+    expect(formatBinaryBytes(-1)).toBe("—");
+    expect(formatBinaryBytes(0)).toBe("0 B");
+    expect(formatBinaryBytes(512)).toBe("512 B");
+    expect(formatBinaryBytes(1024)).toBe("1,0 KiB");
+    expect(formatBinaryBytes(1024 * 1024 * 1024)).toBe("1,0 GiB");
+    expect(formatBinaryBytes(256 * 1024 * 1024)).toBe("256,0 MiB");
+    expect(formatBinaryBytes(1.5 * 1024 * 1024 * 1024 * 1024)).toBe("1,5 TiB");
+  });
+});
+
+describe("shortenHomePath", () => {
+  it("replaces home prefix with ~", () => {
+    expect(shortenHomePath("/Users/alice/.gradle/caches", "/Users/alice")).toBe("~/.gradle/caches");
+    expect(shortenHomePath("/Users/alice", "/Users/alice")).toBe("~");
+    expect(shortenHomePath("/Users/alice/.gradle/caches", "/Users/alice/")).toBe("~/.gradle/caches");
+  });
+
+  it("does not replace partial sibling prefixes or non-home paths", () => {
+    expect(shortenHomePath("/Users/alice2/.gradle", "/Users/alice")).toBe("/Users/alice2/.gradle");
+    expect(shortenHomePath("/Applications", "/Users/alice")).toBe("/Applications");
+    expect(shortenHomePath("/Users/alice/Downloads", "")).toBe("/Users/alice/Downloads");
+  });
+});
+
+describe("upsertAndSortObservations", () => {
+  it("sorts by reviewPriority asc, then allocatedBytes desc, then path asc", () => {
+    let list: Observation[] = [];
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/Downloads", reviewPriority: 1, allocatedBytes: 5000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/.npm/_cacache", reviewPriority: 0, allocatedBytes: 1000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/.gradle/caches", reviewPriority: 0, allocatedBytes: 4000 })
+    );
+    list = upsertAndSortObservations(
+      list,
+      makeObs({ path: "/Users/alice/Workspace", reviewPriority: 2, allocatedBytes: 9000 })
+    );
+
+    expect(list.map((o) => o.path)).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache",
+      "/Users/alice/Downloads",
+      "/Users/alice/Workspace"
+    ]);
+  });
+
+  it("deduplicates by path when retrying an incomplete area", () => {
+    const initial = [
+      makeObs({
+        path: "/Users/alice/Workspace",
+        status: "timeout",
+        allocatedBytes: null,
+        reviewPriority: 2
+      }),
+      makeObs({
+        path: "/Users/alice/.gradle/caches",
+        status: "complete",
+        allocatedBytes: 2048,
+        reviewPriority: 0
+      })
+    ];
+
+    const updated = upsertAndSortObservations(
+      initial,
+      makeObs({
+        path: "/Users/alice/Workspace",
+        status: "complete",
+        allocatedBytes: 8192,
+        reviewPriority: 2
+      })
+    );
+
+    expect(updated).toHaveLength(2);
+    const ws = updated.find((o) => o.path === "/Users/alice/Workspace");
+    expect(ws?.status).toBe("complete");
+    expect(ws?.allocatedBytes).toBe(8192);
+  });
+});
+
+describe("splitObservations", () => {
+  it("separates measured observations from timeout and permission_denied items", () => {
+    const items = [
+      makeObs({ path: "/a", status: "complete", allocatedBytes: 500 }),
+      makeObs({ path: "/b", status: "timeout", allocatedBytes: null }),
+      makeObs({ path: "/c", status: "permission_denied", allocatedBytes: null }),
+      makeObs({ path: "/d", status: "partial", allocatedBytes: 300 }),
+      makeObs({ path: "/e", status: "not_scanned", allocatedBytes: null })
+    ];
+
+    const { measured, attention } = splitObservations(items);
+    expect(measured.map((o) => o.path)).toEqual(["/a", "/d"]);
+    expect(attention.map((o) => o.path)).toEqual(["/b", "/c", "/e"]);
+  });
+});
+
+describe("formatQuarantineError", () => {
+  it("translates ErrDestinationExists clearly without overwriting", () => {
+    const msg = formatQuarantineError(new Error("restore destination already exists: /Users/alice/.npm"));
+    expect(msg).toContain("já existe");
+    expect(msg).toContain("sobrescrito");
+  });
+
+  it("translates ErrCrossDevice and ErrNotEligible cleanly", () => {
+    expect(formatQuarantineError("cross-device move is not supported for quarantine")).toContain("mesmo volume");
+    expect(formatQuarantineError("path is not eligible for quarantine")).toContain("elegível");
+  });
+});
+
+describe("formatVolumeUsedPercent", () => {
+  it("computes clamped percentage", () => {
+    expect(formatVolumeUsedPercent(0, 0)).toBe(0);
+    expect(formatVolumeUsedPercent(80, 100)).toBe(80);
+    expect(formatVolumeUsedPercent(120, 100)).toBe(100);
+  });
+});
+
+describe("inferHomeDirFromObservation", () => {
+  it("infers home directory from ~ displayPath", () => {
+    const obs = makeObs({
+      path: "/Users/alice/.gradle/caches",
+      displayPath: "~/.gradle/caches"
+    });
+    expect(inferHomeDirFromObservation(obs)).toBe("/Users/alice");
+  });
+
+  it("returns empty string for non-home paths", () => {
+    const obs = makeObs({ path: "/Applications", displayPath: "/Applications" });
+    expect(inferHomeDirFromObservation(obs)).toBe("");
+  });
+});
+
+describe("formatAgeDays and formatElapsed", () => {
+  it("formats age in days and elapsed durations", () => {
+    const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+    expect(formatAgeDays(0, now)).toBe("");
+    expect(formatAgeDays(Math.floor(now / 1000) - 3600, now)).toBe("hoje");
+    expect(formatAgeDays(Math.floor(now / 1000) - 86400, now)).toBe("há 1 dia");
+    expect(formatAgeDays(Math.floor(now / 1000) - 86400 * 19, now)).toBe("há 19 dias");
+    expect(formatElapsed(450)).toBe("450 ms");
+    expect(formatElapsed(2350)).toBe("2,4 s");
+  });
+});
+
+describe("path overlap helpers", () => {
+  it("detects identical and ancestor/descendant overlaps without matching sibling prefixes", () => {
+    expect(pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches")).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches/modules-2/big.jar")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches/modules-2/big.jar", "/Users/alice/.gradle/caches")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches/", "/Users/alice/.gradle/caches/a.bin")
+    ).toBe(true);
+    expect(
+      pathsOverlap("/Users/alice/.gradle/caches", "/Users/alice/.gradle/caches-old")
+    ).toBe(false);
+    expect(pathsOverlap("/Users/alice/.npm", "/Users/alice/.gradle")).toBe(false);
+  });
+
+  it("reports whether a collection contains overlapping paths", () => {
+    expect(hasOverlappingPaths(["/a/b", "/a/c"])).toBe(false);
+    expect(hasOverlappingPaths(["/a/b", "/a/b/c.bin"])).toBe(true);
+  });
+
+  it("deselects checked descendants when selecting a parent and vice versa", () => {
+    const start = new Set([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.gradle/caches/modules-2/b.jar",
+      "/Users/alice/.npm/_cacache"
+    ]);
+
+    const selectParent = toggleNonOverlappingPath(start, "/Users/alice/.gradle/caches", true);
+    expect([...selectParent.next].sort()).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache"
+    ]);
+    expect(selectParent.deselected.sort()).toEqual([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.gradle/caches/modules-2/b.jar"
+    ]);
+
+    const selectChild = toggleNonOverlappingPath(
+      selectParent.next,
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      true
+    );
+    expect([...selectChild.next].sort()).toEqual([
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      "/Users/alice/.npm/_cacache"
+    ]);
+    expect(selectChild.deselected).toEqual(["/Users/alice/.gradle/caches"]);
+
+    const uncheck = toggleNonOverlappingPath(
+      selectChild.next,
+      "/Users/alice/.gradle/caches/modules-2/a.jar",
+      false
+    );
+    expect([...uncheck.next]).toEqual(["/Users/alice/.npm/_cacache"]);
+    expect(uncheck.deselected).toEqual([]);
+  });
+
+  it("prunes overlapping paths keeping top-level ancestors", () => {
+    const pruned = pruneOverlappingPaths([
+      "/Users/alice/.gradle/caches/modules-2/big.jar",
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache",
+      "/Users/alice/.gradle/caches/transforms-4/file.dex"
+    ]);
+    expect(pruned.sort()).toEqual([
+      "/Users/alice/.gradle/caches",
+      "/Users/alice/.npm/_cacache"
+    ]);
+  });
+});
+
+describe("breadcrumbLabel", () => {
+  it("extracts concise leaf folder names while preserving root and home", () => {
+    expect(
+      breadcrumbLabel("/Users/alice/Library/Containers/com.docker.docker/Data/vms", "/Users/alice")
+    ).toBe("vms");
+    expect(breadcrumbLabel("/Users/alice", "/Users/alice")).toBe("~");
+    expect(breadcrumbLabel("/", "/Users/alice")).toBe("/");
+  });
+});
+
+describe("filterByMinDisplayMiB", () => {
+  it("hides only measured items below threshold when minDisplayMiB > 0", () => {
+    const small = makeObs({ path: "/a", allocatedBytes: 5 * 1024 * 1024 });
+    const big = makeObs({ path: "/b", allocatedBytes: 200 * 1024 * 1024 });
+    const res = filterByMinDisplayMiB([small, big], 50);
+    expect(res.visible.map((x) => x.path)).toEqual(["/b"]);
+    expect(res.hiddenCount).toBe(1);
+    expect(filterByMinDisplayMiB([small, big], 0).hiddenCount).toBe(0);
+  });
+});
+
+describe("isCriticalProtected and getCriticalWarning", () => {
+  it("flags Docker.raw and Docker container as critical with explicit explanation", () => {
+    const dockerRaw = makeObs({
+      path: "/Users/alice/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+      kind: "file",
+      category: "virtual_disk",
+      risk: "high",
+      actionMode: "guided",
+      eligible: false,
+      canDrill: false
+    });
+    expect(isCriticalProtected(dockerRaw)).toBe(true);
+    const warn = getCriticalWarning(dockerRaw);
+    expect(warn?.title).toContain("Docker");
+    expect(warn?.reason).toContain("disco virtual");
+    expect(warn?.safeAlternative).toContain("docker system df");
+  });
+
+  it("flags system, .git, backups, and qcow2 as critical while ignoring eligible caches and apps", () => {
+    const sys = makeObs({ path: "/System", category: "system", actionMode: "readonly", eligible: false });
+    const git = makeObs({ path: "/Users/alice/repo/.git", category: "repository_metadata", actionMode: "readonly", eligible: false });
+    const bkp = makeObs({ path: "/Users/alice/Backups", category: "backups", actionMode: "readonly", eligible: false });
+    const vm = makeObs({ path: "/Users/alice/vm/disk.qcow2", category: "virtual_disk", actionMode: "readonly", eligible: false });
+    const cache = makeObs({ path: "/Users/alice/.gradle/caches", category: "cache_location", actionMode: "quarantine", eligible: true });
+    const apps = makeObs({ path: "/Applications", category: "applications", actionMode: "guided", eligible: false });
+
+    expect(isCriticalProtected(sys)).toBe(true);
+    expect(getCriticalWarning(sys)?.title).toContain("macOS");
+    expect(isCriticalProtected(git)).toBe(true);
+    expect(getCriticalWarning(git)?.title).toContain("Git");
+    expect(isCriticalProtected(bkp)).toBe(true);
+    expect(getCriticalWarning(bkp)?.title).toContain("Backup");
+    expect(isCriticalProtected(vm)).toBe(true);
+    expect(getCriticalWarning(vm)?.title).toContain("Disco virtual");
+
+    expect(isCriticalProtected(cache)).toBe(false);
+    expect(getCriticalWarning(cache)).toBeNull();
+    expect(isCriticalProtected(apps)).toBe(false);
+    expect(getCriticalWarning(apps)).toBeNull();
+  });
+});

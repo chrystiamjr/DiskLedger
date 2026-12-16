@@ -1,0 +1,461 @@
+package policy
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/envolvosystems/heap-sweeper/internal/classify"
+)
+
+// ActionMode defines what action the UI and backend permit for a path.
+type ActionMode string
+
+const (
+	ModeQuarantine ActionMode = "quarantine"
+	ModeGuided     ActionMode = "guided"
+	ModeReadOnly   ActionMode = "readonly"
+)
+
+// Decision is the backend safety authority verdict for a filesystem path.
+type Decision struct {
+	Mode          ActionMode `json:"mode"`
+	Eligible      bool       `json:"eligible"`
+	Reason        string     `json:"reason"`
+	GuidedCommand string     `json:"guidedCommand"`
+}
+
+const (
+	maxDescendantDepth   = 4
+	maxDescendantEntries = 10000
+)
+
+var protectedSystemPrefixes = []string{
+	"/System",
+	"/private/var/vm",
+	"/var/vm",
+	"/proc",
+	"/sys",
+	"/dev",
+}
+
+var protectedTopLevelHomeDirs = []string{
+	"Downloads",
+	"Documents",
+	"Desktop",
+	"Movies",
+	"Pictures",
+	"Music",
+	"Workspace",
+	"Library",
+	"Library/Caches",
+	".local",
+}
+
+// Evaluate performs a fast metadata/path-only safety check for UI display.
+// GuidedCommand is propagated strictly when Mode == ModeGuided.
+func Evaluate(path, kind, homeDir string) Decision {
+	cleanPath, cleanHome, deny := normalizeAndValidate(path, homeDir)
+	if deny != nil {
+		return *deny
+	}
+
+	if kind == "symlink" {
+		return denyReadOnly("symlinks are not eligible for quarantine")
+	}
+	if kind != "file" && kind != "directory" {
+		return denyReadOnly(fmt.Sprintf("unsupported entry kind %q is not eligible for quarantine", kind))
+	}
+
+	if cleanPath == "/" {
+		return denyReadOnly("filesystem root cannot be modified")
+	}
+	if isVolumeRoot(cleanPath) {
+		return denyReadOnly("volume root cannot be modified")
+	}
+	if cleanHome != "" && cleanPath == cleanHome {
+		return denyReadOnly("home directory cannot be modified")
+	}
+
+	cls := classify.Path(cleanPath, cleanHome)
+	segments := pathSegments(cleanPath)
+
+	// Highest precedence: repository metadata (.git) is strictly read-only.
+	if hasExactSegment(segments, ".git") || cls.Category == classify.RepositoryMetadata {
+		return denyReadOnly("repository metadata (.git) is protected")
+	}
+
+	// OS-critical system paths are strictly read-only with no guided command.
+	if matchesAnyPrefixDir(cleanPath, protectedSystemPrefixes) || cls.Category == classify.System {
+		return denyReadOnly("system path is protected")
+	}
+
+	// External-tool-managed areas: block direct quarantine and offer guided inspection.
+	if hasDockerMarker(segments) {
+		return denyGuided("Docker data must be managed in Docker", "docker system df")
+	}
+	if hasQcow2Marker(segments) {
+		return denyGuided("virtual disk image (.qcow2) must be managed in its VM tool", "")
+	}
+	if hasCoreSimulatorMarker(segments) || cls.Category == classify.Simulators {
+		return denyGuided("Xcode CoreSimulator data must be managed with Xcode or simctl", simctlGuidedCommand(cleanPath))
+	}
+	if hasBackupMarker(segments) || cls.Category == classify.Backups {
+		return denyGuided("backup data must be managed in its backup tool", "")
+	}
+
+	// System /Library (excluding /Library/Developer/CoreSimulator handled above) is read-only.
+	if hasPrefixDir(cleanPath, "/Library") {
+		return denyReadOnly("system /Library path is protected")
+	}
+
+	// Applications are guided-only.
+	if hasPrefixDir(cleanPath, "/Applications") || cls.Category == classify.Applications {
+		return denyGuided("applications must be managed outside quarantine", "open /Applications")
+	}
+
+	// Top-level user roots cannot be quarantined as whole directories.
+	if kind == "directory" && cleanHome != "" && isProtectedTopLevelRoot(cleanPath, cleanHome) {
+		return denyReadOnly("top-level root directory cannot be quarantined as a whole; drill down to select specific items")
+	}
+
+	switch kind {
+	case "file":
+		return allowQuarantine("eligible individual file")
+	case "directory":
+		return allowQuarantine("eligible cache or artifact directory")
+	default:
+		return denyReadOnly(fmt.Sprintf("unsupported entry kind %q is not eligible for quarantine", kind))
+	}
+}
+
+// EvaluateForStage performs filesystem-verified safety checks before moving any
+// path into quarantine: Lstat without following symlinks, symlinked-ancestor
+// detection, canonical path re-evaluation, and bounded descendant inspection.
+func EvaluateForStage(path, homeDir string) (Decision, error) {
+	cleanPath, cleanHome, deny := normalizeAndValidate(path, homeDir)
+	if deny != nil {
+		return *deny, nil
+	}
+
+	// Inspect the target itself without following symlinks.
+	info, err := os.Lstat(cleanPath)
+	if err != nil {
+		return denyReadOnly(fmt.Sprintf("cannot inspect path: %v", err)), err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return denyReadOnly("symlinks are not eligible for quarantine"), nil
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return denyReadOnly("special filesystem entries are not eligible for quarantine"), nil
+	}
+
+	// Detect any symlinked ancestor without following the target itself.
+	parentDir := filepath.Dir(cleanPath)
+	hasSymAncestor, err := hasSymlinkedAncestor(parentDir)
+	if err != nil {
+		return denyReadOnly(fmt.Sprintf("cannot verify ancestor directories: %v", err)), err
+	}
+	if hasSymAncestor {
+		return denyReadOnly("path traverses a symlinked ancestor"), nil
+	}
+
+	resolvedParent, err := filepath.EvalSymlinks(parentDir)
+	if err != nil {
+		return denyReadOnly(fmt.Sprintf("cannot resolve parent directory: %v", err)), err
+	}
+	resolvedPath := filepath.Join(resolvedParent, filepath.Base(cleanPath))
+
+	resolvedHome := cleanHome
+	if cleanHome != "" {
+		if rh, err := filepath.EvalSymlinks(cleanHome); err == nil {
+			resolvedHome = rh
+		}
+	}
+
+	kind := "file"
+	if info.IsDir() {
+		kind = "directory"
+	}
+
+	if dec := Evaluate(cleanPath, kind, cleanHome); !dec.Eligible {
+		return dec, nil
+	}
+	dec := Evaluate(resolvedPath, kind, resolvedHome)
+	if !dec.Eligible {
+		return dec, nil
+	}
+
+	if info.IsDir() {
+		if blocked := checkProtectedDescendants(resolvedPath); blocked != nil {
+			return *blocked, nil
+		}
+	}
+
+	return dec, nil
+}
+
+func allowQuarantine(reason string) Decision {
+	return Decision{
+		Mode:     ModeQuarantine,
+		Eligible: true,
+		Reason:   reason,
+	}
+}
+
+func denyReadOnly(reason string) Decision {
+	return Decision{
+		Mode:     ModeReadOnly,
+		Eligible: false,
+		Reason:   reason,
+	}
+}
+
+func denyGuided(reason, guidedCommand string) Decision {
+	return Decision{
+		Mode:          ModeGuided,
+		Eligible:      false,
+		Reason:        reason,
+		GuidedCommand: guidedCommand,
+	}
+}
+
+func normalizeAndValidate(path, homeDir string) (string, string, *Decision) {
+	if strings.TrimSpace(path) == "" {
+		d := denyReadOnly("path is empty")
+		return "", "", &d
+	}
+	if hasParentTraversal(path) {
+		d := denyReadOnly("path contains parent directory traversal (..)")
+		return "", "", &d
+	}
+
+	cleanPath := filepath.Clean(path)
+	if !filepath.IsAbs(cleanPath) {
+		d := denyReadOnly("path must be absolute")
+		return "", "", &d
+	}
+
+	cleanHome := ""
+	if strings.TrimSpace(homeDir) != "" {
+		cleanHome = filepath.Clean(homeDir)
+	}
+	return cleanPath, cleanHome, nil
+}
+
+func hasParentTraversal(rawPath string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(rawPath), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func pathSegments(cleanPath string) []string {
+	trimmed := strings.TrimPrefix(filepath.ToSlash(cleanPath), "/")
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
+}
+
+func hasExactSegment(segments []string, target string) bool {
+	for _, seg := range segments {
+		if seg == target {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDockerMarker(segments []string) bool {
+	for _, seg := range segments {
+		if strings.HasPrefix(seg, "com.docker.docker") || strings.EqualFold(seg, "Docker.raw") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasQcow2Marker(segments []string) bool {
+	for _, seg := range segments {
+		if strings.HasSuffix(strings.ToLower(seg), ".qcow2") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCoreSimulatorMarker(segments []string) bool {
+	for _, seg := range segments {
+		if strings.HasPrefix(seg, "CoreSimulator") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBackupMarker(segments []string) bool {
+	for _, seg := range segments {
+		lower := strings.ToLower(seg)
+		if strings.HasPrefix(lower, "backups") ||
+			strings.HasSuffix(lower, ".backupbundle") ||
+			strings.HasSuffix(lower, ".sparsebundle") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixDir(cleanPath, dir string) bool {
+	return cleanPath == dir || strings.HasPrefix(cleanPath, dir+"/")
+}
+
+func matchesAnyPrefixDir(cleanPath string, dirs []string) bool {
+	for _, dir := range dirs {
+		if hasPrefixDir(cleanPath, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func isVolumeRoot(cleanPath string) bool {
+	if cleanPath == "/Volumes" {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/Volumes/") {
+		rest := strings.TrimPrefix(cleanPath, "/Volumes/")
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
+}
+
+func isProtectedTopLevelRoot(cleanPath, cleanHome string) bool {
+	for _, sub := range protectedTopLevelHomeDirs {
+		if cleanPath == filepath.Join(cleanHome, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func simctlGuidedCommand(cleanPath string) string {
+	if hasPrefixDir(cleanPath, "/Library/Developer/CoreSimulator") {
+		return "xcrun simctl runtime list"
+	}
+	return "xcrun simctl list devices unavailable"
+}
+
+// hasSymlinkedAncestor walks each prefix of dir using os.Lstat, permitting only
+// the standard macOS OS-level root symlinks (/var, /tmp, /etc -> private/*).
+func hasSymlinkedAncestor(dir string) (bool, error) {
+	cleanDir := filepath.Clean(dir)
+	if cleanDir == "/" || cleanDir == "." {
+		return false, nil
+	}
+
+	parts := pathSegments(cleanDir)
+	cur := ""
+	for _, part := range parts {
+		cur += "/" + part
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if isMacOSRootSymlink(cur) {
+				continue
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isMacOSRootSymlink(path string) bool {
+	if path != "/var" && path != "/tmp" && path != "/etc" {
+		return false
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return false
+	}
+	expected := "private" + path // e.g. "private/var"
+	return target == expected || target == "/"+expected
+}
+
+type walkItem struct {
+	dir   string
+	depth int
+}
+
+// checkProtectedDescendants performs a bounded BFS (depth <= 4, entries <= 10,000)
+// to prevent quarantining directories that contain protected markers or unreadable subtrees.
+func checkProtectedDescendants(rootDir string) *Decision {
+	queue := []walkItem{{dir: rootDir, depth: 0}}
+	visited := 0
+
+	for len(queue) > 0 && visited < maxDescendantEntries {
+		cur := queue[0]
+		queue = queue[1:]
+
+		entries, err := os.ReadDir(cur.dir)
+		if err != nil {
+			d := denyReadOnly(fmt.Sprintf("directory contains unreadable entry at %s: %v", cur.dir, err))
+			return &d
+		}
+
+		for _, entry := range entries {
+			visited++
+			name := entry.Name()
+			entryPath := filepath.Join(cur.dir, name)
+
+			if blocked := matchProtectedDescendant(name, entryPath); blocked != nil {
+				return blocked
+			}
+
+			if visited >= maxDescendantEntries {
+				return nil
+			}
+
+			// Never follow symlinks during descendant inspection.
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if entry.IsDir() && cur.depth+1 < maxDescendantDepth {
+				queue = append(queue, walkItem{dir: entryPath, depth: cur.depth + 1})
+			}
+		}
+	}
+
+	return nil
+}
+
+func matchProtectedDescendant(name, fullPath string) *Decision {
+	lower := strings.ToLower(name)
+	switch {
+	case name == ".git":
+		d := denyReadOnly("directory contains protected .git repository metadata")
+		return &d
+	case strings.EqualFold(name, "Docker.raw"):
+		d := denyGuided("directory contains protected Docker.raw virtual disk", "docker system df")
+		return &d
+	case strings.HasPrefix(name, "com.docker.docker"):
+		d := denyGuided("directory contains protected com.docker.docker data", "docker system df")
+		return &d
+	case strings.HasSuffix(lower, ".qcow2"):
+		d := denyGuided("directory contains protected .qcow2 virtual disk", "")
+		return &d
+	case strings.HasPrefix(name, "CoreSimulator"):
+		d := denyGuided("directory contains protected CoreSimulator data", simctlGuidedCommand(fullPath))
+		return &d
+	case strings.HasSuffix(lower, ".backupbundle"), strings.HasSuffix(lower, ".sparsebundle"):
+		d := denyGuided("directory contains protected backup bundle", "")
+		return &d
+	default:
+		return nil
+	}
+}

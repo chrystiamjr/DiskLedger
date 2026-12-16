@@ -1,0 +1,341 @@
+<script lang="ts">
+  import {
+    formatActionModeLabel,
+    formatAgeDays,
+    formatBinaryBytes,
+    formatCategoryLabel,
+    formatRiskLabel,
+    formatStatusShort,
+    getCriticalWarning,
+    isAttentionStatus
+  } from "../lib/format";
+  import type { Observation } from "../lib/types";
+
+  interface Props {
+    observation: Observation | null;
+    retryingPath: string | null;
+    stagingBusy: boolean;
+    onStage: (paths: string[]) => void;
+    onCopyCommand: (command: string) => void;
+    onReveal: (path: string) => void;
+    onRetry: (path: string, budgetSeconds: number) => void;
+    onDrill: (path: string) => void;
+  }
+
+  let {
+    observation,
+    retryingPath,
+    stagingBusy,
+    onStage,
+    onCopyCommand,
+    onReveal,
+    onRetry,
+    onDrill
+  }: Props = $props();
+
+  let isSparse = $derived(
+    observation != null &&
+      observation.logicalBytes != null &&
+      observation.allocatedBytes != null &&
+      observation.logicalBytes > observation.allocatedBytes
+  );
+
+  let ageLabel = $derived(
+    observation && observation.modTimeUnix > 0 ? formatAgeDays(observation.modTimeUnix) : ""
+  );
+
+  let criticalWarning = $derived(observation ? getCriticalWarning(observation) : null);
+</script>
+
+<aside class="inspector" aria-label="Inspetor de área selecionada">
+  {#if !observation}
+    <div class="insp-empty">
+      <p>Selecione uma linha para inspecionar o caminho completo, bytes alocados vs. lógicos e a ação segura disponível.</p>
+    </div>
+  {:else}
+    {@const obs = observation}
+    {@const needsAttention = isAttentionStatus(obs.status)}
+    {@const isRetrying = retryingPath === obs.path}
+
+    <div class="insp-header">
+      <h2 class="insp-title">{formatCategoryLabel(obs.category)}</h2>
+      <div class="insp-badges">
+        {#if criticalWarning}
+          <span class="tag danger">Não apagar</span>
+        {/if}
+        {#if obs.app && obs.app !== "—"}
+          <span class="tag">{obs.app}</span>
+        {/if}
+      </div>
+    </div>
+
+    <div class="insp-path" title={obs.path}>{obs.path}</div>
+
+    <div class="kv-grid">
+      <div class="kv">
+        <div class="kv-label">Alocado em disco</div>
+        <div class="kv-val mono" class:warn-val={needsAttention}>
+          {needsAttention ? formatStatusShort(obs.status) : formatBinaryBytes(obs.allocatedBytes)}
+        </div>
+      </div>
+
+      <div class="kv">
+        <div class="kv-label">Tamanho lógico</div>
+        <div class="kv-val mono">
+          {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes) : "—"}
+        </div>
+      </div>
+
+      <div class="kv">
+        <div class="kv-label">Risco</div>
+        <div class="kv-val" class:danger-val={criticalWarning != null}>{formatRiskLabel(obs.risk)}</div>
+      </div>
+
+      <div class="kv">
+        <div class="kv-label">Modo</div>
+        <div class="kv-val">{formatActionModeLabel(obs.actionMode)}</div>
+      </div>
+    </div>
+
+    {#if ageLabel || obs.hardLinks > 1 || obs.status === "partial"}
+      <div class="meta-line">
+        {#if ageLabel}
+          <span>Modificado {ageLabel}</span>
+        {/if}
+        {#if obs.hardLinks > 1}
+          <span><span class="mono">{obs.hardLinks}</span> hard links</span>
+        {/if}
+        {#if obs.status === "partial"}
+          <span class="warn-val">Medição parcial (subitens bloqueados)</span>
+        {/if}
+      </div>
+    {/if}
+
+    {#if criticalWarning}
+      <div class="callout danger">
+        <div><strong>{criticalWarning.title}</strong></div>
+        <div class="callout-detail">{criticalWarning.reason}</div>
+        {#if criticalWarning.safeAlternative}
+          <div class="callout-detail"><strong>Alternativa segura:</strong> {criticalWarning.safeAlternative}</div>
+        {/if}
+      </div>
+    {/if}
+
+    {#if obs.status === "permission_denied"}
+      <div class="callout warn">
+        <strong>Acesso negado pelo macOS (TCC).</strong> Esta área não foi contada como vazia. Conceda <strong>Acesso Total ao Disco</strong> em Ajustes do Sistema &gt; Privacidade e Segurança para medir o espaço ocupado.
+      </div>
+    {/if}
+
+    <div class="callout">
+      <div><strong>Orientação:</strong> {obs.hint}</div>
+      {#if obs.detail}
+        <div class="callout-detail">{obs.detail}</div>
+      {/if}
+      {#if isSparse}
+        <div class="callout-detail">
+          Arquivo esparso: o tamanho lógico (<span class="mono">{formatBinaryBytes(obs.logicalBytes)}</span>) excede os blocos alocados (<span class="mono">{formatBinaryBytes(obs.allocatedBytes)}</span>). Apenas blocos alocados consomem disco.
+        </div>
+      {/if}
+      <div class="callout-detail">
+        Em APFS, espaço alocado não garante recuperação imediata ao apagar (clones, snapshots locais e hard links podem manter os blocos).
+      </div>
+    </div>
+
+    {#if obs.actionMode === "guided" && obs.guidedCommand}
+      <div class="cmd-wrap">
+        <div class="cmd-label">Comando somente leitura</div>
+        <div class="cmd-box">{obs.guidedCommand}</div>
+      </div>
+    {/if}
+
+    <div class="insp-actions">
+      {#if obs.status === "timeout" || obs.status === "not_scanned" || obs.status === "cancelled"}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={isRetrying}
+          onclick={() => onRetry(obs.path, 120)}
+        >
+          {isRetrying ? "Retomando área (120s)…" : "Retomar só esta área (120s)"}
+        </button>
+      {:else if obs.status === "permission_denied"}
+        <div class="callout">
+          <strong>Somente leitura:</strong> sem permissão para inspecionar ou alterar este caminho.
+        </div>
+      {:else if obs.actionMode === "quarantine" && obs.eligible}
+        {#if obs.canDrill}
+          <button type="button" class="btn" onclick={() => onDrill(obs.path)}>
+            Explorar filhos da pasta
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={stagingBusy}
+          onclick={() => onStage([obs.path])}
+        >
+          {stagingBusy ? "Movendo para Quarentena…" : "Mover para Quarentena"}
+        </button>
+        <button type="button" class="btn" onclick={() => onReveal(obs.path)}>
+          Abrir no Finder
+        </button>
+      {:else if obs.actionMode === "guided"}
+        {#if obs.guidedCommand}
+          <button
+            type="button"
+            class="btn btn-primary"
+            onclick={() => onCopyCommand(obs.guidedCommand)}
+          >
+            Copiar comando
+          </button>
+        {/if}
+        <button type="button" class="btn" onclick={() => onReveal(obs.path)}>
+          Abrir no Finder
+        </button>
+      {:else}
+        <div class="callout">
+          <strong>Somente leitura:</strong> caminho protegido pela política de segurança do DiskLedger. Nenhuma ação destrutiva ou de quarentena é permitida aqui.
+        </div>
+      {/if}
+    </div>
+  {/if}
+</aside>
+
+<style>
+  .inspector {
+    padding: 16px;
+    background: var(--canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .insp-empty {
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    padding-top: 8px;
+  }
+
+  .insp-empty p {
+    margin: 0;
+  }
+
+  .insp-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .insp-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .insp-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0;
+    word-break: break-word;
+    color: var(--text-primary);
+  }
+
+  .insp-path {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    word-break: break-all;
+    user-select: text;
+  }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .kv {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    min-width: 0;
+  }
+
+  .kv-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .kv-val {
+    font-size: 13px;
+    font-weight: 600;
+    margin-top: 2px;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .warn-val {
+    color: var(--warn);
+  }
+
+  .danger-val {
+    color: var(--danger);
+  }
+
+  .meta-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .callout-detail {
+    margin-top: 6px;
+  }
+
+  .cmd-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .cmd-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .cmd-box {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: var(--text-primary);
+    word-break: break-all;
+    user-select: text;
+  }
+
+  .insp-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+</style>

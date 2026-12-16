@@ -1,53 +1,28 @@
-# Roadmap
+# DiskLedger Roadmap
 
-Enhancements planned post-v1. Organized by category, ordered roughly by user value.
+Planned enhancements for **DiskLedger** (Go + Wails v2 + Svelte 5 desktop app), organized by area.
 
-## Platform & portability
+## Distribution & macOS Packaging
 
-- **Windows support** — PowerShell port or WSL bridge. JVM-based IDEs (JetBrains, Android Studio) also generate `.hprof` on Windows. Investigate: `heap-sweeper.ps1` parallel impl sharing detect config, or single bash-on-WSL wrapper.
-- **BSD/FreeBSD compatibility** — adjust `find`/`stat` differences if there's demand.
-- **Container/Docker mode** — `--container` flag to scan bind-mounted volumes from running JVM containers.
+- **Automated GitHub Releases** — tagged builds producing universal (`arm64` + `amd64`) macOS `.dmg` / `.zip` artifacts with SHA-256 checksums.
+- **Code Signing & Notarization** — Apple Developer ID signing and notarization so macOS Gatekeeper accepts downloaded builds without warnings.
+- **Homebrew Cask** — `brew install --cask chrystiamjr/tap/diskledger`.
 
-## Detection & categorization
+## Diagnostics & Storage Intelligence
 
-- **Content validation** — parse `.hprof` magic header (or use `jhat`) to confirm format validity. Skip corrupted/truncated dumps.
-- **More apps** — Solr, Cassandra, Kafka, Hadoop, Spark, Flink, Logstash, Spring Boot apps, Confluence/Jira/Bitbucket (all Atlassian), Tomcat `catalina.out` cross-reference.
-- **JVM version detection** — extract JVM version from dump header to suggest compatible analyzer tools.
+- **`.hprof` Header Validation & JVM Version Detection** — parse `.hprof` magic headers to skip truncated dumps and detect the originating JVM version.
+- **More Crash Dump Formats** — extend guided/reversible dump scanning to `.heapsnapshot` (Node/V8), `.dmp`, and `.core` files with per-format toggles in Settings.
+- **APFS Local Snapshots Panel** — read-only inspection of Time Machine local snapshots (`tmutil listlocalsnapshots /`) to explain non-reclaimed purgeable space.
+- **Guided Docker & Xcode Detail Views** — show safe read-only breakdown hints for Docker images/build cache and unused CoreSimulator runtimes.
 
-## Analysis (not just cleanup)
+## Desktop UX & Controls
 
-- **Quick stats mode** — `heap-sweeper --stats` summary outside TUI: top 10 largest, distribution by app, distribution by age.
-- **Open in analyzer** — keyboard shortcut "open in Eclipse MAT / VisualVM" before deleting, for last-minute investigation.
-- **Compression** — gzip `.hprof` instead of deleting (80%+ space saving, dump still analyzable later).
+- **Localization (i18n)** — language switch between `pt-BR` and `en-US` in **Configurações**.
+- **Export Diagnostic Report** — save a read-only JSON or Markdown storage summary from the GUI for sharing or historical tracking.
+- **Quarantine Retention Reminder** — optional indicator when items have stayed in Quarantine for more than N days without being restored or purged.
+- **Custom Keyboard Shortcuts** — quick navigation between tabs, drill-down back, and Inspector actions.
 
-## UX
+## Quality & Cross-Platform Exploration
 
-- **Undo last delete** — `heap-sweeper --undo` restores last batch from `~/.Trash` (macOS) / freedesktop trash spec (Linux). Implies moving to trash by default instead of `rm`.
-- **Trash vs hard delete setting** — toggle between trash (safe default) and `rm`. Implementation differs per OS (`trash` CLI macOS, `gio trash` Linux).
-- **Schedule dry-run preview** — when configuring schedule, show "next run will scan X, Y, Z paths and notify if total exceeds N MB".
-- **Themes / color schemes** — user-configurable.
-- **i18n** — pt-BR + en-US locale detection.
-
-## Notifications
-
-- **Email digest** — weekly summary email, even without action taken.
-- **Slack / generic webhook** — for server / shared dev environments.
-- **macOS Focus mode awareness** — suppress notifications during DND / Focus.
-
-## Distribution
-
-- **Homebrew tap** — `brew install envolvosystems/tap/heap-sweeper`.
-- **APT / RPM packages** — Linux distros.
-- **Automated GitHub Releases** — tags, changelog, checksums.
-- **curl install one-liner** — `curl -fsSL https://.../install.sh | bash`.
-
-## Quality
-
-- **Coverage report** — `kcov` or `bashcov` in CI.
-- **Mutation testing** — optional, low priority.
-- **Performance benchmarks** — scan time on large disks (1M+ files); parallelize `find` per root path.
-- **Signed releases / GPG signing** — for distribution.
-
-## Generalization
-
-- **`dump-sweeper`** — extend beyond `.hprof` to any crash dump: `core.*`, `*.dmp`, `*.minidump`, Node `*.heapsnapshot`, etc. Evaluate as config-driven plugin system within heap-sweeper vs. separate fork.
+- **Scanner Benchmarks** — reproducible Go benchmarks (`go test -bench`) on large synthetic directory trees to tune worker pool concurrency and memory usage.
+- **Linux & Windows Evaluation** — assess Wails desktop portability and platform-specific safety policies beyond macOS APFS/TCC.

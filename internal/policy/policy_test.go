@@ -1,0 +1,708 @@
+package policy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
+	home := "/Users/alice"
+
+	tests := []struct {
+		name           string
+		path           string
+		kind           string
+		wantMode       ActionMode
+		wantGuidedCmd  string
+		wantNonEmptyGC bool
+	}{
+		{
+			name:          "filesystem root",
+			path:          "/",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "home directory",
+			path:          home,
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "home directory with trailing slash",
+			path:          home + "/",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "system prefix",
+			path:          "/System/Foo",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "system vm sleepimage",
+			path:          "/private/var/vm/sleepimage",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "system var vm symlink alias sleepimage",
+			path:          "/var/vm/sleepimage",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "system library caches",
+			path:          "/Library/Caches",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "system library child file",
+			path:          "/Library/Caches/com.apple.example/data.bin",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:           "applications root",
+			path:           "/Applications",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantNonEmptyGC: true,
+		},
+		{
+			name:          "top-level Downloads directory",
+			path:          home + "/Downloads",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Documents directory",
+			path:          home + "/Documents",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Desktop directory",
+			path:          home + "/Desktop",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Movies directory",
+			path:          home + "/Movies",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Pictures directory",
+			path:          home + "/Pictures",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Music directory",
+			path:          home + "/Music",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level Workspace directory",
+			path:          home + "/Workspace",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level user Library directory",
+			path:          home + "/Library",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level user Library Caches directory",
+			path:          home + "/Library/Caches",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "top-level user .local directory",
+			path:          home + "/.local",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:           "Docker container directory",
+			path:           home + "/Library/Containers/com.docker.docker",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "docker system df",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "Docker .app path does not leak open /Applications",
+			path:           home + "/Downloads/com.docker.docker-cache/Helper.app",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "docker system df",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "Docker raw disk image",
+			path:           home + "/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+			kind:           "file",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "docker system df",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "Docker raw file anywhere",
+			path:           home + "/Downloads/Docker.raw",
+			kind:           "file",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "docker system df",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:          "qcow2 virtual disk",
+			path:          home + "/VMs/disk.qcow2",
+			kind:          "file",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:           "user CoreSimulator",
+			path:           home + "/Library/Developer/CoreSimulator",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl list devices unavailable",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "CoreSimulator .app path does not leak open /Applications",
+			path:           home + "/Downloads/CoreSimulator-old/SimHost.app",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl list devices unavailable",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "system CoreSimulator",
+			path:           "/Library/Developer/CoreSimulator",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl runtime list",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:           "system CoreSimulator .app path uses runtime list",
+			path:           "/Library/Developer/CoreSimulator/Runtimes/iOS.app",
+			kind:           "directory",
+			wantMode:       ModeGuided,
+			wantGuidedCmd:  "xcrun simctl runtime list",
+			wantNonEmptyGC: true,
+		},
+		{
+			name:          "repository .git directory",
+			path:          home + "/repo/.git",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "repository .git descendant file",
+			path:          home + "/repo/.git/HEAD",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "Backups directory",
+			path:          home + "/Backups/2026-01",
+			kind:          "directory",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "uppercase BACKUPS directory",
+			path:          home + "/BACKUPS/2026-02",
+			kind:          "directory",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "backupbundle",
+			path:          home + "/Archive.backupbundle",
+			kind:          "directory",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "sparsebundle",
+			path:          home + "/Data.sparsebundle",
+			kind:          "directory",
+			wantMode:      ModeGuided,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "parent traversal",
+			path:          home + "/Downloads/../Documents/secret.txt",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "empty path",
+			path:          "",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "relative path",
+			path:          "Downloads/installer.dmg",
+			kind:          "file",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "volume mount root",
+			path:          "/Volumes/Macintosh HD",
+			kind:          "directory",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "symlink in Downloads",
+			path:          home + "/Downloads/link",
+			kind:          "symlink",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "symlink at guided path gets no guided command",
+			path:          home + "/Library/Containers/com.docker.docker",
+			kind:          "symlink",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "unknown kind fails closed",
+			path:          home + "/Downloads/installer.dmg",
+			kind:          "socket",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+		{
+			name:          "empty kind fails closed",
+			path:          home + "/Downloads/installer.dmg",
+			kind:          "",
+			wantMode:      ModeReadOnly,
+			wantGuidedCmd: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := Evaluate(tc.path, tc.kind, home)
+			if dec.Eligible {
+				t.Fatalf("Evaluate(%q, %q) Eligible = true, want false (decision: %+v)", tc.path, tc.kind, dec)
+			}
+			if dec.Mode != tc.wantMode {
+				t.Errorf("Evaluate(%q, %q) Mode = %q, want %q", tc.path, tc.kind, dec.Mode, tc.wantMode)
+			}
+			if dec.Reason == "" {
+				t.Errorf("Evaluate(%q, %q) Reason is empty, want explanation", tc.path, tc.kind)
+			}
+			if tc.wantNonEmptyGC {
+				if dec.GuidedCommand == "" {
+					t.Errorf("Evaluate(%q, %q) GuidedCommand is empty, want non-empty read-only command", tc.path, tc.kind)
+				}
+				if tc.wantGuidedCmd != "" && dec.GuidedCommand != tc.wantGuidedCmd {
+					t.Errorf("Evaluate(%q, %q) GuidedCommand = %q, want %q", tc.path, tc.kind, dec.GuidedCommand, tc.wantGuidedCmd)
+				}
+			} else if dec.GuidedCommand != tc.wantGuidedCmd {
+				t.Errorf("Evaluate(%q, %q) GuidedCommand = %q, want %q", tc.path, tc.kind, dec.GuidedCommand, tc.wantGuidedCmd)
+			}
+		})
+	}
+}
+
+func TestEvaluateAllowsEligibleCachesDumpsAndDrilledFiles(t *testing.T) {
+	home := "/Users/alice"
+
+	tests := []struct {
+		name string
+		path string
+		kind string
+	}{
+		{
+			name: "gradle caches modules-2",
+			path: home + "/.gradle/caches/modules-2",
+			kind: "directory",
+		},
+		{
+			name: "workspace app node_modules",
+			path: home + "/Workspace/app/node_modules",
+			kind: "directory",
+		},
+		{
+			name: "user Library Caches subdirectory",
+			path: home + "/Library/Caches/com.jetbrains.cache",
+			kind: "directory",
+		},
+		{
+			name: "drilled Downloads dmg file",
+			path: home + "/Downloads/installer.dmg",
+			kind: "file",
+		},
+		{
+			name: "drilled Downloads photo.raw (not Docker.raw)",
+			path: home + "/Downloads/photo.raw",
+			kind: "file",
+		},
+		{
+			name: "JetBrains hprof dump",
+			path: home + "/Library/Logs/JetBrains/java_error_in_idea.hprof",
+			kind: "file",
+		},
+		{
+			name: "drilled child inside .local",
+			path: home + "/.local/share/old-tool",
+			kind: "directory",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := Evaluate(tc.path, tc.kind, home)
+			if !dec.Eligible {
+				t.Fatalf("Evaluate(%q, %q) Eligible = false (reason: %q), want true", tc.path, tc.kind, dec.Reason)
+			}
+			if dec.Mode != ModeQuarantine {
+				t.Errorf("Evaluate(%q, %q) Mode = %q, want %q", tc.path, tc.kind, dec.Mode, ModeQuarantine)
+			}
+			if dec.GuidedCommand != "" {
+				t.Errorf("Evaluate(%q, %q) GuidedCommand = %q, want empty for ModeQuarantine", tc.path, tc.kind, dec.GuidedCommand)
+			}
+		})
+	}
+}
+
+func TestEvaluateForStageRejectsSymlinkAndNestedGit(t *testing.T) {
+	home := t.TempDir()
+
+	// Helper to create files with parents.
+	writeTestFile := func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	t.Run("direct symlink pointing to protected path is rejected without following", func(t *testing.T) {
+		downloads := filepath.Join(home, "Downloads")
+		if err := os.MkdirAll(downloads, 0o755); err != nil {
+			t.Fatalf("mkdir downloads: %v", err)
+		}
+		link := filepath.Join(downloads, "link")
+		if err := os.Symlink("/System", link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		dec, err := EvaluateForStage(link, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", link, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", link)
+		}
+		if dec.Mode != ModeReadOnly {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeReadOnly)
+		}
+		if dec.GuidedCommand != "" {
+			t.Errorf("GuidedCommand = %q, want empty", dec.GuidedCommand)
+		}
+		if !strings.Contains(strings.ToLower(dec.Reason), "symlink") {
+			t.Errorf("Reason = %q, want mention of symlink", dec.Reason)
+		}
+
+		// Trailing slash on a symlink to a directory must still be caught without following.
+		decSlash, err := EvaluateForStage(link+"/", home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", link+"/", err)
+		}
+		if decSlash.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", link+"/")
+		}
+		if !strings.Contains(strings.ToLower(decSlash.Reason), "symlink") {
+			t.Errorf("Reason for trailing-slash symlink = %q, want mention of symlink", decSlash.Reason)
+		}
+	})
+
+	t.Run("symlinked ancestor is rejected without following", func(t *testing.T) {
+		realDir := filepath.Join(home, "real-data")
+		realFile := filepath.Join(realDir, "artifact.bin")
+		writeTestFile(t, realFile)
+
+		symAncestor := filepath.Join(home, "Downloads", "sym-dir")
+		if err := os.MkdirAll(filepath.Dir(symAncestor), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		if err := os.Symlink(realDir, symAncestor); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		targetThroughSymlink := filepath.Join(symAncestor, "artifact.bin")
+		dec, err := EvaluateForStage(targetThroughSymlink, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", targetThroughSymlink, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", targetThroughSymlink)
+		}
+		if dec.Mode != ModeReadOnly {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeReadOnly)
+		}
+		if !strings.Contains(strings.ToLower(dec.Reason), "symlink") {
+			t.Errorf("Reason = %q, want mention of symlink", dec.Reason)
+		}
+	})
+
+	t.Run("directory containing nested .git is rejected", func(t *testing.T) {
+		repoDir := filepath.Join(home, "Workspace", "my-repo")
+		writeTestFile(t, filepath.Join(repoDir, ".git", "HEAD"))
+		writeTestFile(t, filepath.Join(repoDir, "README.md"))
+
+		dec, err := EvaluateForStage(repoDir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", repoDir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", repoDir)
+		}
+		if dec.Mode != ModeReadOnly {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeReadOnly)
+		}
+		if dec.GuidedCommand != "" {
+			t.Errorf("GuidedCommand = %q, want empty", dec.GuidedCommand)
+		}
+		if !strings.Contains(dec.Reason, ".git") {
+			t.Errorf("Reason = %q, want mention of .git", dec.Reason)
+		}
+	})
+
+	t.Run("directory containing nested Docker.raw is rejected", func(t *testing.T) {
+		dir := filepath.Join(home, "Workspace", "vm-docker")
+		writeTestFile(t, filepath.Join(dir, "sub", "Docker.raw"))
+
+		dec, err := EvaluateForStage(dir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", dir)
+		}
+		if dec.Mode != ModeGuided {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeGuided)
+		}
+		if dec.GuidedCommand != "docker system df" {
+			t.Errorf("GuidedCommand = %q, want %q", dec.GuidedCommand, "docker system df")
+		}
+		if !strings.Contains(dec.Reason, "Docker.raw") {
+			t.Errorf("Reason = %q, want mention of Docker.raw", dec.Reason)
+		}
+	})
+
+	t.Run("directory containing nested qcow2 is rejected", func(t *testing.T) {
+		dir := filepath.Join(home, "Workspace", "vm-qemu")
+		writeTestFile(t, filepath.Join(dir, "images", "ubuntu.qcow2"))
+
+		dec, err := EvaluateForStage(dir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", dir)
+		}
+		if dec.Mode != ModeGuided {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeGuided)
+		}
+		if !strings.Contains(strings.ToLower(dec.Reason), "qcow2") {
+			t.Errorf("Reason = %q, want mention of qcow2", dec.Reason)
+		}
+	})
+
+	t.Run("directory containing nested CoreSimulator is rejected", func(t *testing.T) {
+		dir := filepath.Join(home, "Workspace", "sim-cache")
+		writeTestFile(t, filepath.Join(dir, "nested", "CoreSimulator", "Devices", "device.plist"))
+
+		dec, err := EvaluateForStage(dir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", dir)
+		}
+		if dec.Mode != ModeGuided {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeGuided)
+		}
+		if dec.GuidedCommand == "" {
+			t.Errorf("GuidedCommand is empty, want read-only simctl command")
+		}
+		if !strings.Contains(dec.Reason, "CoreSimulator") {
+			t.Errorf("Reason = %q, want mention of CoreSimulator", dec.Reason)
+		}
+	})
+
+	t.Run("eligible cache directory with normal files is allowed", func(t *testing.T) {
+		cacheDir := filepath.Join(home, ".gradle", "caches", "modules-2")
+		writeTestFile(t, filepath.Join(cacheDir, "files-2.1", "artifact.jar"))
+
+		dec, err := EvaluateForStage(cacheDir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", cacheDir, err)
+		}
+		if !dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = false (reason: %q), want true", cacheDir, dec.Reason)
+		}
+		if dec.Mode != ModeQuarantine {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeQuarantine)
+		}
+		if dec.GuidedCommand != "" {
+			t.Errorf("GuidedCommand = %q, want empty", dec.GuidedCommand)
+		}
+	})
+
+	t.Run("directory with nested .git at depth 4 is rejected", func(t *testing.T) {
+		dir := filepath.Join(home, "Workspace", "deep-group")
+		writeTestFile(t, filepath.Join(dir, "a", "b", "c", ".git", "HEAD"))
+
+		dec, err := EvaluateForStage(dir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", dir)
+		}
+		if !strings.Contains(dec.Reason, ".git") {
+			t.Errorf("Reason = %q, want mention of .git", dec.Reason)
+		}
+	})
+
+	t.Run("node_modules with internal benign symlink is allowed without following", func(t *testing.T) {
+		nm := filepath.Join(home, "Workspace", "app", "node_modules")
+		tool := filepath.Join(nm, "pkg", "cli.js")
+		writeTestFile(t, tool)
+		binDir := filepath.Join(nm, ".bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir .bin: %v", err)
+		}
+		if err := os.Symlink("../pkg/cli.js", filepath.Join(binDir, "cli")); err != nil {
+			t.Fatalf("symlink .bin/cli: %v", err)
+		}
+
+		dec, err := EvaluateForStage(nm, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", nm, err)
+		}
+		if !dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = false (reason: %q), want true", nm, dec.Reason)
+		}
+	})
+
+	t.Run("top-level root directory is rejected by EvaluateForStage", func(t *testing.T) {
+		downloads := filepath.Join(home, "Downloads")
+		if err := os.MkdirAll(downloads, 0o755); err != nil {
+			t.Fatalf("mkdir downloads: %v", err)
+		}
+		dec, err := EvaluateForStage(downloads, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", downloads, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", downloads)
+		}
+		if dec.Mode != ModeReadOnly {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeReadOnly)
+		}
+	})
+
+	t.Run("eligible drilled file is allowed", func(t *testing.T) {
+		dmg := filepath.Join(home, "Downloads", "installer.dmg")
+		writeTestFile(t, dmg)
+
+		dec, err := EvaluateForStage(dmg, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dmg, err)
+		}
+		if !dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = false (reason: %q), want true", dmg, dec.Reason)
+		}
+		if dec.Mode != ModeQuarantine {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeQuarantine)
+		}
+	})
+
+	t.Run("directory with unreadable descendant is rejected", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("skipping permission test when running as root")
+		}
+		dir := filepath.Join(home, "Workspace", "has-unreadable")
+		locked := filepath.Join(dir, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatalf("mkdir locked: %v", err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatalf("chmod locked: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(locked, 0o755)
+		})
+
+		dec, err := EvaluateForStage(dir, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) unexpected error: %v", dir, err)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true, want false", dir)
+		}
+		if dec.Mode != ModeReadOnly {
+			t.Errorf("Mode = %q, want %q", dec.Mode, ModeReadOnly)
+		}
+	})
+
+	t.Run("nonexistent path returns error and Eligible false", func(t *testing.T) {
+		missing := filepath.Join(home, "Downloads", "does-not-exist.dmg")
+		dec, err := EvaluateForStage(missing, home)
+		if err == nil {
+			t.Fatalf("EvaluateForStage(%q) expected error, got nil (dec: %+v)", missing, dec)
+		}
+		if dec.Eligible {
+			t.Fatalf("EvaluateForStage(%q) Eligible = true on error, want false", missing)
+		}
+	})
+}
