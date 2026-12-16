@@ -517,11 +517,7 @@
         inspectObservations = inspectObservations.filter((obs) => !stagedSet.has(obs.path));
         dumpsObservations = dumpsObservations.filter((obs) => !stagedSet.has(obs.path));
 
-        const nextChecks = new Set(checkedPaths);
-        for (const p of stagedSet) {
-          nextChecks.delete(p);
-        }
-        checkedPaths = nextChecks;
+        checkedPaths = new Set([...checkedPaths].filter((p) => !stagedSet.has(p)));
 
         if (selectedPath && stagedSet.has(selectedPath)) {
           selectedPath = visibleObservations[0]?.path ?? null;

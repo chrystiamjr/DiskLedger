@@ -21,3 +21,8 @@ frontend/dist/*
 *.hprof
 *.log
 .superpowers/
+docs/superpowers/
+
+# Coverage & validation outputs
+coverage.out
+frontend/coverage/

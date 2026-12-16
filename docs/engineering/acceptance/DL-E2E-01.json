@@ -1,0 +1,39 @@
+{
+  "ticket": "DL-E2E-01",
+  "journey": "quarantine-lifecycle",
+  "platform": "macos",
+  "scenarios": [
+    {
+      "id": "happy-path",
+      "criterion": "Scan eligible caches and dumps, stage to quarantine, restore byte-for-byte, and permanently purge with full audit logging.",
+      "precondition": "Isolated temporary home containing eligible Gradle cache, .hprof dump, and Docker.raw virtual disk.",
+      "action": "Run StartFullScan, StageToQuarantine on eligible cache, RestoreFromQuarantine, StageToQuarantine again, and PurgeQuarantine.",
+      "expected": "Eligible cache restores with identical SHA-256, subsequent purge deletes only inside quarantine root, and audit.log records STAGE, RESTORE, and PURGE.",
+      "expected_outcome": "success",
+      "required_artifacts": [
+        "report.json",
+        "manifest.jsonl",
+        "audit.log",
+        "filesystem-state.json",
+        "ui-overview.png",
+        "ui-critical.png"
+      ]
+    },
+    {
+      "id": "bad-path",
+      "criterion": "Reject staging of protected paths (Docker.raw, .git, symlink) and refuse overwriting existing files on restore.",
+      "precondition": "Isolated temporary home with Docker.raw, repository .git directory, symlink to cache, and destination collision for a staged cache.",
+      "action": "Attempt StageToQuarantine on Docker.raw, .git, and symlink, then recreate original path and attempt RestoreFromQuarantine.",
+      "expected": "All protected stages fail with ErrNotEligible, restore collision fails with ErrDestinationExists, original files stay intact, and staged item remains safe.",
+      "expected_outcome": "rejected_protected",
+      "required_artifacts": [
+        "report.json",
+        "manifest.jsonl",
+        "audit.log",
+        "filesystem-state.json",
+        "ui-overview.png",
+        "ui-critical.png"
+      ]
+    }
+  ]
+}
