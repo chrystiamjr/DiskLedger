@@ -2,18 +2,67 @@ name: Quality Checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, control-room]
   pull_request:
+    branches: [main, control-room]
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit SHA or branch ref to validate"
+        required: false
+        type: string
+        default: ""
+      base_ref:
+        description: "Base branch or SHA for diff/coverage comparison"
+        required: false
+        type: string
+        default: "origin/main"
+      promotion_mode:
+        description: "True when validating a Control Room promotion targeting main"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  release-train-guard:
+    name: release-train-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce Control Room promotion gate for main
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          PROMOTION_MODE: ${{ inputs.promotion_mode }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" ]]; then
+            if [[ "$HEAD_REPO" != "$BASE_REPO" ]]; then
+              echo "ERROR: main only accepts internal Control Room promotion PRs (got fork $HEAD_REPO)."
+              exit 1
+            fi
+            if [[ "$HEAD_REF" != "control-room" && "$HEAD_REF" != "release/control-room" ]]; then
+              echo "ERROR: Direct PRs from '$HEAD_REF' into 'main' are blocked."
+              echo "Target 'control-room' first; main only accepts audited promotions from 'control-room' or 'release/control-room'."
+              exit 1
+            fi
+            echo "Verified Control Room promotion PR ($HEAD_REF -> main)."
+          elif [[ "$EVENT_NAME" == "workflow_call" && "$PROMOTION_MODE" == "true" ]]; then
+            echo "Verified reusable workflow_call in Control Room promotion mode."
+          else
+            echo "Target branch '$BASE_REF' ($EVENT_NAME) does not require Control Room promotion guard."
+          fi
+
   core-validation:
     name: Core Validation (Lint, Tests, Coverage)
     runs-on: macos-15
@@ -22,7 +71,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.ref || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -53,6 +102,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Bind validation to tested revision
+        if: github.event_name == 'pull_request'
         env:
           CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/ci-validation-revision.mjs
@@ -60,15 +110,29 @@ jobs:
       - name: Measure comparable base coverage and run validation policy
         env:
           CI: "true"
+          CALL_BASE_REF: ${{ inputs.base_ref }}
         run: |
           set -euo pipefail
-          BASE_SHA="${CI_PR_BASE_SHA:-$(git rev-parse HEAD~1)}"
+          if [[ -n "${CI_PR_BASE_SHA:-}" ]]; then
+            BASE_SHA="$CI_PR_BASE_SHA"
+          elif [[ -n "${CALL_BASE_REF:-}" ]]; then
+            BASE_SHA="$(git rev-parse "$CALL_BASE_REF")"
+          else
+            BASE_SHA="$(git rev-parse HEAD~1)"
+          fi
           BASE_REPORT="$(node scripts/prepare-validation-baseline.mjs "$BASE_SHA" "$RUNNER_TEMP/diskledger-baseline")"
           node scripts/verify-validation.mjs \
             --base "$BASE_SHA" \
             --baseline-report "$BASE_REPORT" \
             --out "$RUNNER_TEMP/diskledger-validation" \
             --strict-tools
+
+      - name: Run Go vulnerability audit on Control Room promotions
+        if: (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') || inputs.promotion_mode == true
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
       - name: Verify Go build with embedded frontend
         run: go build ./...
@@ -86,23 +150,31 @@ jobs:
           retention-days: 14
 
   desktop-e2e:
-    name: Desktop E2E Acceptance (Informational)
+    name: Desktop E2E Acceptance
     runs-on: macos-15
-    continue-on-error: true
+    continue-on-error: ${{ !((github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') || inputs.promotion_mode == true) }}
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Select affected E2E scenario
         id: scope
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/e2e/policy.mjs >> "$GITHUB_OUTPUT"
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_ref }}
+          FORCE_E2E: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') || inputs.promotion_mode == true }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORCE_E2E" == "true" ]]; then
+            echo "applicable=true" >> "$GITHUB_OUTPUT"
+            echo "mode=enforced" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/e2e/policy.mjs >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup pnpm
         if: steps.scope.outputs.applicable == 'true'
@@ -154,15 +226,27 @@ jobs:
 
   validation-gate:
     name: validation-gate
-    needs: [core-validation]
+    needs: [release-train-guard, core-validation, desktop-e2e]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require core validation success
+      - name: Require core validation, release-train guard, and promotion E2E
         env:
+          GUARD_RESULT: ${{ needs.release-train-guard.result }}
           CORE_RESULT: ${{ needs.core-validation.result }}
+          E2E_RESULT: ${{ needs.desktop-e2e.result }}
+          IS_PROMOTION: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') || inputs.promotion_mode == true }}
         run: |
+          set -euo pipefail
+          if [[ "$GUARD_RESULT" != "success" ]]; then
+            echo "release-train-guard did not succeed (result=$GUARD_RESULT)."
+            exit 1
+          fi
           if [[ "$CORE_RESULT" != "success" ]]; then
-            echo "Core validation did not succeed (result=$CORE_RESULT)."
+            echo "core-validation did not succeed (result=$CORE_RESULT)."
+            exit 1
+          fi
+          if [[ "$IS_PROMOTION" == "true" && "$E2E_RESULT" != "success" ]]; then
+            echo "Control Room promotion to main requires desktop-e2e success (result=$E2E_RESULT)."
             exit 1
           fi

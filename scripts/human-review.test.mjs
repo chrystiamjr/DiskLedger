@@ -69,15 +69,20 @@ test("explicit SHA approves, edited comment and unauthorized author are ignored,
   assert.equal(activeHumanDecision([valid, revoke], HEAD, REVIEWERS).status, "revoked");
 });
 
-test("captureReviewBinding binds fresh PR head and refuses delayed event after PR update", async () => {
-  const config = { version: 1, repository: "chrystiamjr/DiskLedger", humanReviewers: REVIEWERS };
+test("captureReviewBinding binds fresh PR head on main or control-room and refuses delayed or unauthorized base", async () => {
+  const config = {
+    version: 1,
+    repository: "chrystiamjr/DiskLedger",
+    targetBranches: ["main", "control-room"],
+    humanReviewers: REVIEWERS
+  };
   const pull = {
     number: 2,
     state: "open",
     merged: false,
     updated_at: "2026-12-16T11:55:00Z",
     head: { sha: HEAD },
-    base: { ref: "main", repo: { full_name: "chrystiamjr/DiskLedger" } }
+    base: { ref: "control-room", repo: { full_name: "chrystiamjr/DiskLedger" } }
   };
   const comment = makeComment({
     id: 77,
@@ -111,4 +116,12 @@ test("captureReviewBinding binds fresh PR head and refuses delayed event after P
   };
   const staleBound = await captureReviewBinding(staleApi, config, pull, event);
   assert.equal(staleBound, false);
+
+  // Non-configured base branch must be refused.
+  const otherBaseApi = {
+    ...api,
+    getPull: async () => ({ ...pull, base: { ...pull.base, ref: "random-branch" } }),
+    listCheckRuns: async () => []
+  };
+  assert.equal(await captureReviewBinding(otherBaseApi, config, pull, event), false);
 });

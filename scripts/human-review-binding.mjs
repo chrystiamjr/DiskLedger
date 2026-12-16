@@ -90,7 +90,12 @@ export async function captureReviewBinding(api, config, pull, event) {
   if (fresh.state !== "open" || fresh.merged || fresh.head?.sha !== pull.head.sha) {
     return false;
   }
-  if (fresh.base?.repo?.full_name !== config.repository || fresh.base?.ref !== "main") {
+  const allowedTargets = new Set(
+    Array.isArray(config.targetBranches) && config.targetBranches.length > 0
+      ? config.targetBranches
+      : ["main"]
+  );
+  if (fresh.base?.repo?.full_name !== config.repository || !allowedTargets.has(fresh.base?.ref)) {
     return false;
   }
   const prUpdated = Date.parse(fresh.updated_at);
