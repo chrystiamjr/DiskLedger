@@ -4,6 +4,20 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
 
 `DiskLedger` (formerly `heap-sweeper`) opens on an explicit **Iniciar Varredura** hub with a circular progress indicator, measures high-impact developer storage areas (Docker, Xcode CoreSimulator, Gradle, npm/Yarn, caches, Downloads, Workspace, Applications, and custom folders), lets you configure scope/depth/thresholds in **Configurações**, detects orphaned `.hprof` heap dumps by originating IDE/tool, and enforces a strict backend safety policy before any file is moved or removed.
 
+## Download & Install (macOS)
+
+1. Download the latest `DiskLedger-v*-macos-universal.zip` from **[GitHub Releases](https://github.com/chrystiamjr/DiskLedger/releases/latest)**.
+2. Unzip the archive and drag `DiskLedger.app` into `/Applications`.
+3. Because community releases are not Apple Developer notarized yet, clear the macOS quarantine attribute on first launch:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/DiskLedger.app
+   ```
+4. *(Optional)* Verify the archive checksum against `SHA256SUMS.txt` from the same release:
+   ```bash
+   shasum -a 256 -c SHA256SUMS.txt
+   ```
+5. *(Optional)* To measure macOS TCC-protected directories (such as `~/Library/Mail` or `~/Library/Safari`), grant **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access**.
+
 ## Features
 
 - **Explicit Start Scan + Circular Progress UI:** Opens cleanly without auto-scanning; runs a unified read-only scan across selected storage groups + `.hprof` dumps with a live progress ring, active path readout, and cancel support that preserves partial results.
@@ -13,66 +27,6 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
 - **Backend safety policy (`internal/policy`):** Every path is classified into one of three action modes (`quarantine`, `guided`, or `readonly`) before display and re-evaluated before staging.
 - **Two-stage reversible quarantine (`internal/quarantine`):** Items are never deleted directly from their original location; they are staged into a same-volume quarantine directory first and can be restored byte-for-byte or explicitly purged later.
 - **Append-only audit log:** Every `STAGE`, `RESTORE`, and `PURGE` operation is recorded in `~/.local/state/diskledger/cleanup-YYYY-MM-DD.log`.
-
-## Prerequisites
-
-- **macOS** (Apple Silicon or Intel) with Xcode Command Line Tools (`xcode-select --install`)
-- **Go 1.26+**
-- **Node.js 22+** and **pnpm 10+**
-- **Wails v2 CLI:**
-  ```bash
-  go install github.com/wailsapp/wails/v2/cmd/wails@latest
-  ```
-  Ensure `$(go env GOPATH)/bin` (usually `~/go/bin`) is on your `PATH`.
-
-## Installation
-
-Clone the repository, install frontend dependencies, and build the native macOS `.app` bundle:
-
-```bash
-git clone https://github.com/chrystiamjr/DiskLedger.git
-cd DiskLedger
-cd frontend && pnpm install && cd ..
-wails build
-```
-
-Launch directly or copy into `/Applications`:
-
-```bash
-open build/bin/DiskLedger.app
-# or install system-wide for your Mac:
-cp -R build/bin/DiskLedger.app /Applications/
-```
-
-If you have already run `cd frontend && pnpm build` and want to build offline without running `go mod tidy` or reinstalling frontend packages:
-
-```bash
-wails build -m -nosyncgomod -s
-```
-
-## Development
-
-Run the app in live-reload development mode (after `cd frontend && pnpm install`):
-
-```bash
-wails dev
-```
-
-## Testing
-
-Run the full Go test suite (including race detector and end-to-end controlled lifecycle test):
-
-```bash
-go test -race ./...
-```
-
-Run frontend unit tests, Svelte/TypeScript typechecks, and production bundle verification:
-
-```bash
-cd frontend && pnpm test && pnpm check && pnpm build
-```
-
-CI runs these checks on `macos-latest` on every push and pull request. See `.github/workflows/ci.yml`.
 
 ## Two-Stage Quarantine Safety Model
 
@@ -98,14 +52,6 @@ CI runs these checks on `macos-latest` on every push and pull request. See `.git
    - Verifies strict symlink-resolved containment inside `~/.local/state/diskledger/quarantine/` before calling `os.RemoveAll`, rejecting `..`, symlinks, `manifest.jsonl`, or any path outside the quarantine root.
    - Appends a `PURGE` entry to `cleanup-YYYY-MM-DD.log` and removes empty batch directories.
 
-## APFS & macOS Caveats
-
-- **Allocated vs. logical size:** The scanner reports allocated disk blocks (`st_blocks * 512`) alongside logical file size (`st_size`). Sparse files (such as VM disks or databases) can show much smaller allocated sizes than their logical sizes.
-- **APFS clones & local snapshots:** Purging files frees their blocks only when no APFS clone or local Time Machine snapshot still references them. macOS may also hold space as purgeable until the OS reclaims it. You can inspect local snapshots with `tmutil listlocalsnapshots /`.
-- **Hard links, symlinks, and mount boundaries:** Hard links are deduplicated by `(dev, ino)` during directory measurement so shared blocks are not double-counted. Symlinks are never followed and mount points (`st_dev` changes) are never crossed.
-- **macOS TCC permissions:** Protected directories (e.g., `~/Library/Mail`, `~/Library/Safari`, or external app containers) report `permission_denied` distinctly from `timeout`. Because `DiskLedger.app` is built unsandboxed, granting **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access** allows measuring TCC-protected folders when needed.
-- **Same-volume quarantine:** Staging requires the target and `~/.local/state/diskledger/quarantine` to reside on the same filesystem volume so every move is atomic and reversible.
-
 ## Configuration & State
 
 All scan preferences can be edited inside the app via the **Configurações** tab and are saved atomically to `~/.config/diskledger/settings.json` (respecting `XDG_CONFIG_HOME`):
@@ -121,30 +67,67 @@ Other paths used by DiskLedger:
 - **Quarantine root & manifest:** `~/.local/state/diskledger/quarantine/manifest.jsonl` (respects `XDG_STATE_HOME`)
 - **Daily audit log:** `~/.local/state/diskledger/cleanup-YYYY-MM-DD.log`
 
+## APFS & macOS Caveats
+
+- **Allocated vs. logical size:** The scanner reports allocated disk blocks (`st_blocks * 512`) alongside logical file size (`st_size`). Sparse files (such as VM disks or databases) can show much smaller allocated sizes than their logical sizes.
+- **APFS clones & local snapshots:** Purging files frees their blocks only when no APFS clone or local Time Machine snapshot still references them. You can inspect local snapshots with `tmutil listlocalsnapshots /`.
+- **Hard links, symlinks, and mount boundaries:** Hard links are deduplicated by `(dev, ino)` during directory measurement so shared blocks are not double-counted. Symlinks are never followed and mount points (`st_dev` changes) are never crossed.
+- **Same-volume quarantine:** Staging requires the target and `~/.local/state/diskledger/quarantine` to reside on the same filesystem volume so every move is atomic and reversible.
+
+## Building from Source
+
+### Prerequisites
+
+- **macOS** (Apple Silicon or Intel) with Xcode Command Line Tools (`xcode-select --install`)
+- **Go 1.26+**
+- **Node.js 22+** and **pnpm 10+**
+- **Wails v2 CLI:**
+  ```bash
+  go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+  ```
+  Ensure `$(go env GOPATH)/bin` (usually `~/go/bin`) is on your `PATH`.
+
+### Run & Build
+
+```bash
+git clone https://github.com/chrystiamjr/DiskLedger.git
+cd DiskLedger
+cd frontend && pnpm install && cd ..
+
+# Live-reload development mode:
+wails dev
+
+# Production macOS .app bundle (output: build/bin/DiskLedger.app):
+wails build
+```
+
 ## Architecture
 
 - `main.go` — Wails v2 desktop entry point with embedded `frontend/dist` assets
-- `internal/bridge` — Wails-bound `App` methods (`StartFullScan`, `StartOverview`, `InspectRoot`, `RetryArea`, `ScanDumps`, `CancelScan`, `GetSettings`, `SaveSettings`, `ResetSettings`, `SelectDirectory`, `ListQuarantine`, `StageToQuarantine`, `RestoreFromQuarantine`, `PurgeQuarantine`, `GetVolumeInfo`, `RevealInFinder`) and event streaming
+- `internal/bridge` — Wails-bound `App` methods and event streaming
 - `internal/scanner` — Concurrent bounded-worker scanner, APFS/hard-link accounting, TCC & timeout classification, `.hprof` finder
 - `internal/policy` — Fail-closed path classification and stage-time safety validator
 - `internal/quarantine` — Same-volume atomic staging, JSONL manifest folding, safe restore, containment-checked purge, and audit logging
 - `internal/classify` — Storage area categorization, review priority, and JVM app detection heuristics
 - `internal/config` — `settings.json` atomic persistence and legacy `config.conf` parser
 - `frontend/` — Svelte 5 + TypeScript + Vite UI (`ScanHub`, `AreaList`, `Inspector`, `QuarantineView`, `SettingsView`)
+- `cmd/e2e-driver` & `scripts/` — Deterministic E2E acceptance driver, validation policy runner, and human-review workflow
 
 ## Contributing
 
 Contributions are welcome. Before opening a pull request:
 
-1. **Preserve the safety boundary:** `internal/policy` is the single authority for eligibility (`quarantine`, `guided`, `readonly`). Never bypass `policy.EvaluateForStage`, never follow symlinks during scanning or staging, and keep guided commands strictly read-only.
-2. **Isolate filesystem tests:** Every test must operate inside `t.TempDir()` — never touch real user directories.
-3. **Run the full verification suite locally:**
+1. **Enable local Git hooks** (Conventional Commits + pre-commit checks):
    ```bash
-   go vet ./...
-   go test -race -count=1 ./...
-   cd frontend && pnpm test -- --run && pnpm check && pnpm build
+   git config core.hooksPath .githooks
    ```
-4. **Keep UI changes sober and macOS-native:** Follow the semantic tokens in `frontend/src/styles/tokens.css` (supporting both light and dark modes).
+2. **Preserve the safety boundary:** `internal/policy` is the single authority for eligibility (`quarantine`, `guided`, `readonly`). Never bypass `policy.EvaluateForStage`, never follow symlinks during scanning or staging, and keep guided commands strictly read-only.
+3. **Isolate filesystem tests:** Every test must operate inside `t.TempDir()` — never touch real user directories.
+4. **Run the validation policy locally** (see [Testing Playbook](docs/engineering/testing-playbook.md) and [Human Review Delivery](docs/engineering/human-review-delivery.md)):
+   ```bash
+   node scripts/verify-validation.mjs --base origin/main --out /tmp/diskledger-validation --allow-dirty
+   ```
+5. **Keep UI changes sober and macOS-native:** Follow the semantic tokens in `frontend/src/styles/tokens.css` (supporting both light and dark modes).
 
 ## License
 

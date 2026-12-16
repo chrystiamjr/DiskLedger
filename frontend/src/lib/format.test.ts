@@ -15,6 +15,11 @@ import {
   pruneOverlappingPaths,
   breadcrumbLabel,
   filterByMinDisplayMiB,
+  formatCategoryLabel,
+  formatRiskLabel,
+  formatActionModeLabel,
+  formatStatusShort,
+  formatStagedAt,
   isCriticalProtected,
   getCriticalWarning
 } from "./format";
@@ -333,5 +338,51 @@ describe("isCriticalProtected and getCriticalWarning", () => {
     expect(getCriticalWarning(cache)).toBeNull();
     expect(isCriticalProtected(apps)).toBe(false);
     expect(getCriticalWarning(apps)).toBeNull();
+  });
+});
+
+describe("label and timestamp formatters", () => {
+  it("formats all storage category, risk, action mode, and status labels", () => {
+    expect(formatCategoryLabel("virtual_disk")).toBe("Disco virtual");
+    expect(formatCategoryLabel("simulators")).toBe("Simuladores Xcode");
+    expect(formatCategoryLabel("developer_tools")).toBe("Ferramentas de desenvolvimento");
+    expect(formatCategoryLabel("cache_location")).toBe("Cache");
+    expect(formatCategoryLabel("development_artifacts")).toBe("Artefatos de build");
+    expect(formatCategoryLabel("possible_dump")).toBe("Dump .hprof");
+    expect(formatCategoryLabel("applications")).toBe("Aplicativos");
+    expect(formatCategoryLabel("personal_files")).toBe("Arquivos pessoais");
+    expect(formatCategoryLabel("backups")).toBe("Backups");
+    expect(formatCategoryLabel("repository_metadata")).toBe("Metadados de repositório (.git)");
+    expect(formatCategoryLabel("system")).toBe("Sistema");
+    expect(formatCategoryLabel("unknown")).toBe("Área de armazenamento");
+
+    expect(formatRiskLabel("high")).toBe("Alto");
+    expect(formatRiskLabel("medium")).toBe("Médio");
+    expect(formatRiskLabel("low")).toBe("Baixo");
+    expect(formatRiskLabel("")).toBe("—");
+
+    expect(formatActionModeLabel("quarantine")).toBe("Quarentena");
+    expect(formatActionModeLabel("guided")).toBe("Guiado");
+    expect(formatActionModeLabel("readonly")).toBe("Somente leitura");
+    expect(formatActionModeLabel("")).toBe("—");
+
+    expect(formatStatusShort("timeout")).toBe("timeout");
+    expect(formatStatusShort("permission_denied")).toBe("sem permissão");
+    expect(formatStatusShort("not_scanned")).toBe("não escaneado");
+    expect(formatStatusShort("cancelled")).toBe("cancelado");
+    expect(formatStatusShort("partial")).toBe("parcial");
+    expect(formatStatusShort("skipped_symlink")).toBe("symlink");
+    expect(formatStatusShort("skipped_mount")).toBe("outro volume");
+    expect(formatStatusShort("duplicate_hardlink")).toBe("hard link");
+    expect(formatStatusShort("complete")).toBe("concluído");
+  });
+
+  it("formats stagedAt timestamps and handles empty/invalid values", () => {
+    const now = Date.UTC(2026, 11, 16, 15, 0, 0);
+    expect(formatStagedAt("", now)).toBe("—");
+    expect(formatStagedAt("not-a-date", now)).toBe("not-a-date");
+    expect(formatStagedAt(new Date(now - 20_000).toISOString(), now)).toBe("agora");
+    const older = formatStagedAt("2026-12-15T12:30:00Z", now);
+    expect(older).toMatch(/\d{2}\/\d{2}/);
   });
 });

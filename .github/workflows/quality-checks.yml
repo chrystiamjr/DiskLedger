@@ -1,0 +1,168 @@
+name: Quality Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-validation:
+    name: Core Validation (Lint, Tests, Coverage)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install golangci-lint (matching Go toolchain)
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Bind validation to tested revision
+        env:
+          CI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-validation-revision.mjs
+
+      - name: Measure comparable base coverage and run validation policy
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          BASE_SHA="${CI_PR_BASE_SHA:-$(git rev-parse HEAD~1)}"
+          BASE_REPORT="$(node scripts/prepare-validation-baseline.mjs "$BASE_SHA" "$RUNNER_TEMP/diskledger-baseline")"
+          node scripts/verify-validation.mjs \
+            --base "$BASE_SHA" \
+            --baseline-report "$BASE_REPORT" \
+            --out "$RUNNER_TEMP/diskledger-validation" \
+            --strict-tools
+
+      - name: Verify Go build with embedded frontend
+        run: go build ./...
+
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/diskledger-validation/
+            ${{ runner.temp }}/diskledger-baseline/reports/
+            frontend/coverage/lcov.info
+          if-no-files-found: warn
+          retention-days: 14
+
+  desktop-e2e:
+    name: Desktop E2E Acceptance (Informational)
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select affected E2E scenario
+        id: scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/e2e/policy.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: steps.scope.outputs.applicable == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.applicable == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Setup Go
+        if: steps.scope.outputs.applicable == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install frontend dependencies
+        if: steps.scope.outputs.applicable == 'true'
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Run deterministic Go + UI E2E acceptance suite
+        if: steps.scope.outputs.applicable == 'true'
+        run: node scripts/e2e/run.mjs --out "$RUNNER_TEMP/diskledger-e2e"
+
+      - name: Verify Wails macOS .app packaging
+        if: steps.scope.outputs.applicable == 'true'
+        run: |
+          set -euo pipefail
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          (cd frontend && pnpm build)
+          wails build -m -nosyncgomod -s -clean
+          test -d build/bin/DiskLedger.app
+
+      - name: Upload E2E acceptance evidence
+        if: always() && steps.scope.outputs.applicable == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-e2e-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diskledger-e2e/evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  validation-gate:
+    name: validation-gate
+    needs: [core-validation]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require core validation success
+        env:
+          CORE_RESULT: ${{ needs.core-validation.result }}
+        run: |
+          if [[ "$CORE_RESULT" != "success" ]]; then
+            echo "Core validation did not succeed (result=$CORE_RESULT)."
+            exit 1
+          fi

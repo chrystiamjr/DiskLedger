@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+unformatted="$(gofmt -l .)"
+if [ -n "$unformatted" ]; then
+  echo "Go files not formatted with gofmt:"
+  echo "$unformatted"
+  echo "Run: gofmt -w ."
+  exit 1
+fi
+
+go vet ./...
+
+if [ -d frontend/node_modules ]; then
+  (cd frontend && pnpm lint && pnpm check)
+fi

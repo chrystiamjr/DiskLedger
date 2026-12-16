@@ -39,17 +39,17 @@ type Settings struct {
 }
 
 const (
-	minBudgetSeconds   = 5
-	maxBudgetSeconds   = 3600
-	minAreaTimeout     = 1
-	maxAreaTimeout     = 3600
-	minMaxChildren     = 10
-	maxMaxChildren     = 2000
-	maxMinDisplayMiB   = 1048576
-	minLargeFileMiB    = 1
-	maxLargeFileMiB    = 1048576
-	maxDumpMinSizeMB   = 1048576
-	maxDumpMinAgeDays  = 36500
+	minBudgetSeconds  = 5
+	maxBudgetSeconds  = 3600
+	minAreaTimeout    = 1
+	maxAreaTimeout    = 3600
+	minMaxChildren    = 10
+	maxMaxChildren    = 2000
+	maxMinDisplayMiB  = 1048576
+	minLargeFileMiB   = 1
+	maxLargeFileMiB   = 1048576
+	maxDumpMinSizeMB  = 1048576
+	maxDumpMinAgeDays = 36500
 )
 
 // DefaultSettings returns the standard v1.1 DiskLedger scan configuration.

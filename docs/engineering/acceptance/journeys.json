@@ -1,0 +1,10 @@
+{
+  "quarantine-lifecycle": {
+    "name": "Scan, stage, restore without overwrite, purge, and reject protected items",
+    "tier": 1
+  },
+  "scan-and-settings-flow": {
+    "name": "Explicit Start Scan hub, circular progress, persistent settings, and risk indicators",
+    "tier": 2
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "repository": "chrystiamjr/DiskLedger",
+  "scopes": {
+    "go_core": {
+      "packages": "./internal/...",
+      "coverage_floor": 80.0,
+      "allow_regression": false,
+      "regression_tolerance": 0.05,
+      "exclude_patterns": [
+        "main.go",
+        "cmd/e2e-driver/"
+      ]
+    },
+    "frontend_lib": {
+      "directory": "frontend",
+      "include": [
+        "src/lib/**/*.ts"
+      ],
+      "exclude": [
+        "src/lib/**/*.test.ts",
+        "src/lib/types.ts",
+        "wailsjs/**"
+      ],
+      "coverage_floor": 80.0,
+      "allow_regression": false,
+      "regression_tolerance": 0.05
+    }
+  },
+  "checks": {
+    "required": [
+      "go_format",
+      "go_vet",
+      "go_lint",
+      "go_test_coverage",
+      "frontend_lint",
+      "frontend_typecheck",
+      "frontend_test_coverage",
+      "frontend_build",
+      "process_tests",
+      "diff_hygiene"
+    ],
+    "advisory": [
+      "desktop_e2e"
+    ]
+  },
+  "secrets_offline_patterns": [
+    "ghp_[A-Za-z0-9]{36}",
+    "github_pat_[A-Za-z0-9_]{20,}",
+    "sk-[A-Za-z0-9]{20,}",
+    "AKIA[0-9A-Z]{16}",
+    "-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+  ]
+}
