@@ -39,8 +39,11 @@
     shouldCancelOnNavigateOverview,
     type RetryOrigin
   } from "./lib/scanState";
+  import { resolveLocale, translate, type MessageKey } from "./lib/i18n";
   import type {
     ActiveTab,
+    LanguagePreference,
+    Locale,
     Observation,
     ProgressEvent,
     QuarantineEntry,
@@ -93,10 +96,24 @@
 
   let themeOverride = $state<ThemeMode | null>(null);
   let systemPrefersDark = $state(false);
+  let previewLanguage = $state<LanguagePreference | null>(null);
 
   let resolvedTheme = $derived<ThemeMode>(
     themeOverride ?? (systemPrefersDark ? "dark" : "light")
   );
+
+  let resolvedLocale = $derived<Locale>(
+    resolveLocale(previewLanguage ?? settings?.language ?? "auto")
+  );
+
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(resolvedLocale, key, params);
+
+  $effect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = resolvedLocale;
+    }
+  });
 
   let visibleObservations = $derived.by(() => {
     if (activeTab === "dumps") return dumpsObservations;
@@ -156,7 +173,7 @@
       const list = await ListQuarantine();
       quarantineEntries = Array.isArray(list) ? list : [];
     } catch (err) {
-      quarantineError = formatQuarantineError(err);
+      quarantineError = formatQuarantineError(err, resolvedLocale);
     }
   }
 
@@ -179,12 +196,15 @@
     try {
       const saved = await SaveSettings(wailsConfig.Settings.createFrom(next));
       settings = saved as unknown as Settings;
+      previewLanguage = null;
       includeLargeFiles = saved.includeLargeFilesByDefault;
       minFileMiB = saved.largeFileMiB || 100;
+      const savedLocale = resolveLocale(saved.language);
       showToast(
-        hasScanned
-          ? "Configurações salvas — clique em Nova varredura para aplicar"
-          : "Configurações salvas"
+        translate(
+          savedLocale,
+          hasScanned ? "toast.settingsSavedRescan" : "toast.settingsSaved"
+        )
       );
       activeTab = "overview";
     } catch (err) {
@@ -200,9 +220,10 @@
     try {
       const reset = await ResetSettings();
       settings = reset as unknown as Settings;
+      previewLanguage = null;
       includeLargeFiles = reset.includeLargeFilesByDefault;
       minFileMiB = reset.largeFileMiB || 100;
-      showToast("Configurações restauradas para o padrão");
+      showToast(translate(resolveLocale(reset.language), "toast.settingsReset"));
     } catch (err) {
       settingsError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -212,10 +233,12 @@
 
   async function handleSelectDirectory(): Promise<string> {
     try {
-      const chosen = await SelectDirectory("Selecionar pasta para varredura");
+      const chosen = await SelectDirectory(t("toast.selectDirTitle"));
       return chosen ?? "";
     } catch (err) {
-      showToast(`Erro ao selecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.selectDirError", { error: err instanceof Error ? err.message : String(err) })
+      );
       return "";
     }
   }
@@ -279,7 +302,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao iniciar varredura: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.scanStartError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -331,7 +356,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao inspecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.inspectError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -368,7 +395,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao procurar dumps: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.dumpsError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -401,7 +430,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao retomar área: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.retryError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -416,6 +447,10 @@
 
   function handleSelectTab(tab: ActiveTab) {
     if (tab === activeTab) return;
+    if (activeTab === "settings" && tab !== "settings") {
+      // Revert unsaved language preview when navigating away from Settings.
+      previewLanguage = null;
+    }
     activeTab = tab;
     checkedPaths = new Set();
 
@@ -440,7 +475,7 @@
     void refreshVolumeInfo();
     if (activeTab === "quarantine") {
       void refreshQuarantine();
-      showToast("Quarentena atualizada");
+      showToast(t("toast.quarantineRefreshed"));
       return;
     }
     if (activeTab === "dumps") {
@@ -497,7 +532,7 @@
     const { next, deselected } = toggleNonOverlappingPath(checkedPaths, path, checked);
     checkedPaths = next;
     if (deselected.length > 0) {
-      showToast("Seleção sobreposta ajustada para evitar contagem duplicada");
+      showToast(t("toast.overlapAdjusted"));
     }
   }
 
@@ -522,11 +557,11 @@
         if (selectedPath && stagedSet.has(selectedPath)) {
           selectedPath = visibleObservations[0]?.path ?? null;
         }
-        showToast(`${staged.length} item(ns) movido(s) para Quarentena (reversível)`);
+        showToast(t("toast.stagedCount", { count: staged.length }));
         await refreshQuarantine();
       }
     } catch (err) {
-      showToast(formatQuarantineError(err));
+      showToast(formatQuarantineError(err, resolvedLocale));
     } finally {
       stagingBusy = false;
     }
@@ -542,7 +577,7 @@
     try {
       const ok = await ClipboardSetText(command);
       if (ok) {
-        showToast("Comando copiado para a área de transferência");
+        showToast(t("toast.commandCopied"));
         return;
       }
     } catch {
@@ -550,9 +585,9 @@
     }
     try {
       await navigator.clipboard.writeText(command);
-      showToast("Comando copiado para a área de transferência");
+      showToast(t("toast.commandCopied"));
     } catch {
-      showToast("Não foi possível copiar o comando automaticamente");
+      showToast(t("toast.commandCopyFailed"));
     }
   }
 
@@ -560,7 +595,9 @@
     try {
       await RevealInFinder(path);
     } catch (err) {
-      showToast(`Não foi possível abrir no Finder: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.revealError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -569,10 +606,10 @@
     quarantineError = null;
     try {
       const restored = await RestoreFromQuarantine(entryId);
-      showToast(`Restaurado para ${shortenHomePath(restored.originalPath, homeDir)}`);
+      showToast(t("toast.restoredTo", { path: shortenHomePath(restored.originalPath, homeDir) }));
       await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
     } catch (err) {
-      const msg = formatQuarantineError(err);
+      const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;
       showToast(msg);
     } finally {
@@ -586,10 +623,10 @@
     quarantineError = null;
     try {
       const purged = await PurgeQuarantine(entryIds);
-      showToast(`${purged.length} item(ns) apagado(s) definitivamente · audit log atualizado`);
+      showToast(t("toast.purgedCount", { count: purged.length }));
       await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
     } catch (err) {
-      const msg = formatQuarantineError(err);
+      const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;
       showToast(msg);
     } finally {
@@ -712,11 +749,11 @@
           }
 
           if (ev?.error) {
-            showToast(`Varredura encerrada com erro: ${ev.error}`);
+            showToast(t("toast.scanEndedError", { error: ev.error }));
           } else if (ev?.cancelled && wasUserCancelled) {
-            showToast("Varredura interrompida");
+            showToast(t("toast.scanStopped"));
           } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
-            showToast(`Área retomada: ${shortenHomePath(ev.root, homeDir)}`);
+            showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
           }
         })
       );
@@ -748,6 +785,7 @@
 
 <div class="app-window">
   <Topbar
+    locale={resolvedLocale}
     {activeTab}
     {volumeInfo}
     quarantineCount={quarantineEntries.length}
@@ -763,6 +801,7 @@
 
   {#if activeTab === "quarantine"}
     <QuarantineView
+      locale={resolvedLocale}
       entries={quarantineEntries}
       {homeDir}
       busyEntryId={busyRestoreId}
@@ -775,6 +814,7 @@
   {:else if activeTab === "settings"}
     {#if settings}
       <SettingsView
+        locale={resolvedLocale}
         {settings}
         {homeDir}
         saving={savingSettings}
@@ -782,14 +822,15 @@
         onSave={handleSaveSettings}
         onReset={handleResetSettings}
         onSelectDirectory={handleSelectDirectory}
+        onPreviewLanguage={(pref) => (previewLanguage = pref)}
       />
     {:else}
       <section class="settings-fallback">
-        <h2>Não foi possível carregar as configurações</h2>
+        <h2>{t("settings.fallbackTitle")}</h2>
         {#if settingsError}
           <p class="fallback-err">{settingsError}</p>
         {:else}
-          <p class="fallback-sub">Carregando preferências…</p>
+          <p class="fallback-sub">{t("settings.fallbackLoading")}</p>
         {/if}
         <button
           type="button"
@@ -797,12 +838,13 @@
           disabled={savingSettings}
           onclick={handleResetSettings}
         >
-          {savingSettings ? "Restaurando…" : "Restaurar padrões"}
+          {savingSettings ? t("settings.btnRestoring") : t("settings.btnReset")}
         </button>
       </section>
     {/if}
   {:else if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
     <ScanHub
+      locale={resolvedLocale}
       mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
       {volumeInfo}
       {settings}
@@ -818,6 +860,7 @@
     <main class="split">
       <section class="list-pane">
         <AreaList
+          locale={resolvedLocale}
           mode={activeTab === "dumps" ? "dumps" : "overview"}
           observations={visibleObservations}
           drillStack={activeTab === "overview" ? drillStack : []}
@@ -844,6 +887,7 @@
       </section>
 
       <Inspector
+        locale={resolvedLocale}
         observation={selectedObservation}
         {retryingPath}
         {stagingBusy}

@@ -1200,6 +1200,7 @@ func buildObservation(
 		ActionMode:     actionMode,
 		Eligible:       eligible,
 		Hint:           cls.Hint,
+		HintKey:        cls.HintKey,
 		GuidedCommand:  dec.GuidedCommand,
 		Detail:         detail,
 		AllocatedBytes: allocatedBytes,

@@ -20,6 +20,7 @@ import {
   formatActionModeLabel,
   formatStatusShort,
   formatStagedAt,
+  formatObservationHint,
   isCriticalProtected,
   getCriticalWarning
 } from "./format";
@@ -384,5 +385,24 @@ describe("label and timestamp formatters", () => {
     expect(formatStagedAt(new Date(now - 20_000).toISOString(), now)).toBe("agora");
     const older = formatStagedAt("2026-12-15T12:30:00Z", now);
     expect(older).toMatch(/\d{2}\/\d{2}/);
+  });
+
+  it("formats values in en-US and translates observation hintKey with fallback", () => {
+    const now = Date.UTC(2026, 11, 16, 15, 0, 0);
+    expect(formatBinaryBytes(1024 * 1024 * 1024, "en-US")).toBe("1.0 GiB");
+    expect(formatElapsed(2350, "en-US")).toBe("2.4 s");
+    expect(formatAgeDays(Math.floor(now / 1000) - 86400 * 3, now, "en-US")).toBe("3 days ago");
+    expect(formatCategoryLabel("virtual_disk", "en-US")).toBe("Virtual disk");
+    expect(formatRiskLabel("high", "en-US")).toBe("High");
+    expect(formatActionModeLabel("quarantine", "en-US")).toBe("Quarantine");
+    expect(formatStatusShort("permission_denied", "en-US")).toBe("no access");
+    expect(formatQuarantineError("restore destination already exists", "en-US")).toContain("already exists");
+    expect(
+      formatObservationHint({ hint: "Fallback", hintKey: "hint.gradle_caches" }, "pt-BR")
+    ).toBe("Inspecionar caches de build e dependências");
+    expect(
+      formatObservationHint({ hint: "Fallback", hintKey: "hint.gradle_caches" }, "en-US")
+    ).toBe("Inspect build and dependency caches");
+    expect(formatObservationHint({ hint: "Custom hint" }, "en-US")).toBe("Custom hint");
   });
 });
