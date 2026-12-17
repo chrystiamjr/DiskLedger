@@ -22,6 +22,7 @@ type PresetToggles struct {
 
 // Settings holds persistent desktop scan preferences stored in settings.json.
 type Settings struct {
+	Language                   string        `json:"language"`
 	Presets                    PresetToggles `json:"presets"`
 	CustomRoots                []string      `json:"customRoots"`
 	DumpScanFolders            []string      `json:"dumpScanFolders"`
@@ -56,6 +57,7 @@ const (
 func DefaultSettings(homeDir string) Settings {
 	cleanHome := resolveHome(homeDir)
 	return Settings{
+		Language: "auto",
 		Presets: PresetToggles{
 			Docker:          true,
 			Simulators:      true,
@@ -92,8 +94,13 @@ func (s Settings) ToDumpConfig() Config {
 	}
 }
 
-// ValidateSettings checks that all numeric bounds are within safe operational ranges.
+// ValidateSettings checks that all numeric bounds and settings values are within safe operational ranges.
 func ValidateSettings(s Settings) error {
+	switch s.Language {
+	case "", "auto", "en-US", "pt-BR":
+	default:
+		return fmt.Errorf("language %q must be one of auto, en-US, or pt-BR", s.Language)
+	}
 	if s.BudgetSeconds < minBudgetSeconds || s.BudgetSeconds > maxBudgetSeconds {
 		return fmt.Errorf("budgetSeconds must be between %d and %d", minBudgetSeconds, maxBudgetSeconds)
 	}
@@ -235,6 +242,10 @@ func resolveHome(homeDir string) string {
 }
 
 func normalizeSettings(s Settings, homeDir string) Settings {
+	s.Language = strings.TrimSpace(s.Language)
+	if s.Language == "" {
+		s.Language = "auto"
+	}
 	s.CustomRoots = normalizePaths(s.CustomRoots, homeDir)
 	s.DumpScanFolders = normalizePaths(s.DumpScanFolders, homeDir)
 	if len(s.DumpScanFolders) == 0 && homeDir != "" {

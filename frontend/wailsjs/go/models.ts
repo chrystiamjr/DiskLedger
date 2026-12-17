@@ -25,6 +25,7 @@ export namespace config {
 	    }
 	}
 	export class Settings {
+	    language: string;
 	    presets: PresetToggles;
 	    customRoots: string[];
 	    dumpScanFolders: string[];
@@ -46,6 +47,7 @@ export namespace config {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.language = source["language"];
 	        this.presets = this.convertValues(source["presets"], PresetToggles);
 	        this.customRoots = source["customRoots"];
 	        this.dumpScanFolders = source["dumpScanFolders"];

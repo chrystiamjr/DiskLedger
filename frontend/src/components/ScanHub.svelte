@@ -1,8 +1,10 @@
 <script lang="ts">
   import { formatBinaryBytes, formatElapsed, shortenHomePath } from "../lib/format";
-  import type { ProgressEvent, Settings, VolumeInfo } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { Locale, ProgressEvent, Settings, VolumeInfo } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     mode: "idle" | "scanning";
     volumeInfo: VolumeInfo | null;
     settings: Settings | null;
@@ -16,6 +18,7 @@
   }
 
   let {
+    locale,
     mode,
     volumeInfo,
     settings,
@@ -46,17 +49,23 @@
 
   let dashOffset = $derived(CIRCUMFERENCE * (1 - percent / 100));
 
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
   let phaseHeading = $derived.by(() => {
-    if (mode === "idle") return "Pronto para analisar o espaço em disco";
-    if (progress?.phase === "dumps") return "Buscando dumps JVM (.hprof)…";
+    if (mode === "idle") return t("hub.titleIdle");
+    if (progress?.phase === "dumps") return t("hub.titleDumps");
     if (progress && progress.total > 0) {
-      return `Verificando áreas de armazenamento (${progress.completed}/${progress.total})`;
+      return t("hub.titleMeasuring", {
+        completed: progress.completed,
+        total: progress.total
+      });
     }
-    return "Iniciando varredura somente leitura…";
+    return t("hub.titleStarting");
   });
 
   let activeGroupsSummary = $derived.by(() => {
-    if (!settings) return "Configuração padrão · 30s · arquivo grande ≥ 100 MiB";
+    if (!settings) return t("hub.defaultSummary");
     const p = settings.presets;
     const enabledCount = [
       p.docker,
@@ -66,13 +75,14 @@
       p.userCaches,
       p.personalFolders
     ].filter(Boolean).length;
-    const extras = settings.customRoots.length;
+    const extrasCount = settings.customRoots.length;
+    const extras = extrasCount > 0 ? t("hub.groupsExtras", { count: extrasCount }) : "";
     const parts: string[] = [];
-    parts.push(`${enabledCount} grupo(s)${extras > 0 ? ` + ${extras} pasta(s)` : ""}`);
-    if (p.hprofDumps) parts.push("Dumps .hprof");
+    parts.push(t("hub.groupsSummary", { count: enabledCount, extras }));
+    if (p.hprofDumps) parts.push(t("hub.dumpsSummary"));
     parts.push(`${settings.budgetSeconds}s`);
-    parts.push(`prof. ${settings.overviewDepth}`);
-    parts.push(`grande ≥ ${settings.largeFileMiB} MiB`);
+    parts.push(t("hub.depthShort", { depth: settings.overviewDepth }));
+    parts.push(t("hub.largeShort", { mib: settings.largeFileMiB }));
     return parts.join(" · ");
   });
 
@@ -80,8 +90,8 @@
     progress?.currentPath
       ? shortenHomePath(progress.currentPath, homeDir)
       : progress?.phase === "dumps"
-        ? "Percorrendo pastas configuradas para .hprof…"
-        : "Preparando medição de áreas…"
+        ? t("hub.liveScanningDumps")
+        : t("hub.livePreparing")
   );
 </script>
 
@@ -89,15 +99,9 @@
   <div class="hub-header">
     <h1 class="hub-title" aria-live="polite">{phaseHeading}</h1>
     {#if mode === "idle"}
-      <p class="hub-subtitle">
-        A varredura é somente leitura. Nenhum arquivo é alterado até você escolher mover para a
-        quarentena reversível.
-      </p>
+      <p class="hub-subtitle">{t("hub.subtitleIdle")}</p>
     {:else}
-      <p class="hub-subtitle">
-        Coletando áreas e dumps configurados; os resultados abrem assim que a busca concluir ou se
-        você parar.
-      </p>
+      <p class="hub-subtitle">{t("hub.subtitleScanning")}</p>
     {/if}
   </div>
 
@@ -131,13 +135,13 @@
 
     {#if mode === "idle"}
       <button type="button" class="ring-center-btn" onclick={onStartScan}>
-        <span class="ring-main-label">Iniciar Varredura</span>
-        <span class="ring-sub-label">Somente leitura</span>
+        <span class="ring-main-label">{t("hub.startScan")}</span>
+        <span class="ring-sub-label">{t("hub.readOnly")}</span>
       </button>
     {:else}
       <button type="button" class="ring-center-btn scanning-btn" onclick={onStopScan}>
         <span class="ring-percent mono">{percent}%</span>
-        <span class="ring-stop-label">Parar</span>
+        <span class="ring-stop-label">{t("hub.stop")}</span>
       </button>
     {/if}
   </div>
@@ -145,15 +149,17 @@
   {#if mode === "idle"}
     {#if volumeInfo}
       <div class="volume-summary">
-        <span class="mono strong">{formatBinaryBytes(volumeInfo.availableBytes)}</span> livres de
-        <span class="mono">{formatBinaryBytes(volumeInfo.totalBytes)}</span> no volume principal
+        {t("hub.volumeLine", {
+          available: formatBinaryBytes(volumeInfo.availableBytes, locale),
+          total: formatBinaryBytes(volumeInfo.totalBytes, locale)
+        })}
       </div>
     {/if}
 
     <div class="scope-strip">
       <span>{activeGroupsSummary}</span>
       <button type="button" class="btn btn-subtle" onclick={onOpenSettings}>
-        Configurar
+        {t("hub.configure")}
       </button>
     </div>
   {:else}
@@ -162,12 +168,12 @@
     </div>
 
     <div class="live-stats">
-      <span>Áreas medidas: <strong class="mono">{overviewCount}</strong></span>
+      <span>{t("hub.areasMeasured")} <strong class="mono">{overviewCount}</strong></span>
       {#if settings?.presets.hprofDumps !== false}
-        <span>Dumps .hprof: <strong class="mono">{dumpsCount}</strong></span>
+        <span>{t("hub.dumpsFound")} <strong class="mono">{dumpsCount}</strong></span>
       {/if}
       {#if progress && progress.elapsedMs > 0}
-        <span>Tempo: <strong class="mono">{formatElapsed(progress.elapsedMs)}</strong></span>
+        <span>{t("hub.elapsed")} <strong class="mono">{formatElapsed(progress.elapsedMs, locale)}</strong></span>
       {/if}
     </div>
   {/if}
@@ -336,11 +342,6 @@
   .volume-summary {
     font-size: 12.5px;
     color: var(--text-secondary);
-  }
-
-  .volume-summary .strong {
-    color: var(--text-primary);
-    font-weight: 600;
   }
 
   .scope-strip {

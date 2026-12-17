@@ -61,6 +61,7 @@ function buildShimScript(fixture, mode) {
     ClipboardSetText: async () => true
   };
   const settings = {
+    language: "auto",
     presets: { docker: true, simulators: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],

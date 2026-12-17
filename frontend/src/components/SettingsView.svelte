@@ -1,9 +1,11 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { shortenHomePath } from "../lib/format";
-  import type { Settings } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { LanguagePreference, Locale, Settings } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     settings: Settings;
     homeDir: string;
     saving: boolean;
@@ -11,17 +13,23 @@
     onSave: (next: Settings) => void;
     onReset: () => void;
     onSelectDirectory: () => Promise<string>;
+    onPreviewLanguage: (pref: LanguagePreference) => void;
   }
 
   let {
+    locale,
     settings,
     homeDir,
     saving,
     errorMessage,
     onSave,
     onReset,
-    onSelectDirectory
+    onSelectDirectory,
+    onPreviewLanguage
   }: Props = $props();
+
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
 
   let draft = $state<Settings>(untrack(() => $state.snapshot(settings)));
   let customRootInput = $state("");
@@ -89,10 +97,10 @@
   <form class="settings-form" onsubmit={handleSubmit}>
     <div class="settings-header">
       <div>
-        <h1 class="page-title">Configurações de Varredura</h1>
+        <h1 class="page-title">{t("settings.title")}</h1>
         <p class="page-sub">
-          Salvas em <span class="mono">~/.config/diskledger/settings.json</span>. As travas de
-          segurança de quarentena continuam sempre ativas.
+          {t("settings.subtitlePrefix")} <span class="mono">~/.config/diskledger/settings.json</span>.
+          {t("settings.subtitleSuffix")}
         </p>
       </div>
     </div>
@@ -102,60 +110,82 @@
     {/if}
 
     <div class="section">
-      <h2 class="section-title">O que pesquisar</h2>
+      <h2 class="section-title">{t("settings.sectionGeneral")}</h2>
+      <div class="group">
+        <div class="row-item">
+          <div>
+            <div class="item-label">{t("settings.languageLabel")}</div>
+            <div class="item-desc">{t("settings.languageDesc")}</div>
+          </div>
+          <select
+            class="select-input"
+            bind:value={draft.language}
+            onchange={() => onPreviewLanguage(draft.language)}
+            aria-label={t("settings.languageLabel")}
+          >
+            <option value="auto">{t("settings.languageAuto")}</option>
+            <option value="en-US">{t("settings.languageEnUS")}</option>
+            <option value="pt-BR">{t("settings.languagePtBR")}</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2 class="section-title">{t("settings.sectionWhat")}</h2>
       <div class="group">
         <label class="row-item">
           <div>
-            <div class="item-label">Docker Desktop</div>
-            <div class="item-desc mono">~/Library/Containers/com.docker.docker · modo guiado</div>
+            <div class="item-label">{t("settings.presetDocker")}</div>
+            <div class="item-desc mono">{t("settings.presetDockerDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.docker} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Simuladores Xcode</div>
-            <div class="item-desc">CoreSimulator do usuário e do sistema · modo guiado</div>
+            <div class="item-label">{t("settings.presetSimulators")}</div>
+            <div class="item-desc">{t("settings.presetSimulatorsDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.simulators} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Aplicativos</div>
-            <div class="item-desc mono">/Applications · modo guiado</div>
+            <div class="item-label">{t("settings.presetApps")}</div>
+            <div class="item-desc mono">{t("settings.presetAppsDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.applications} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Caches de build e pacotes</div>
-            <div class="item-desc">Gradle, npm, Yarn, nvm e pub-cache</div>
+            <div class="item-label">{t("settings.presetBuildCaches")}</div>
+            <div class="item-desc">{t("settings.presetBuildCachesDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.buildCaches} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Caches do usuário e ferramentas locais</div>
-            <div class="item-desc mono">~/.cache · ~/Library/Caches · ~/.local</div>
+            <div class="item-label">{t("settings.presetUserCaches")}</div>
+            <div class="item-desc mono">{t("settings.presetUserCachesDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.userCaches} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Pastas pessoais</div>
-            <div class="item-desc mono">~/Downloads · ~/Workspace (raízes protegidas; drill-down para arquivos)</div>
+            <div class="item-label">{t("settings.presetPersonal")}</div>
+            <div class="item-desc mono">{t("settings.presetPersonalDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.personalFolders} />
         </label>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Incluir dumps .hprof na varredura principal</div>
-            <div class="item-desc">Preenche automaticamente a aba Dumps .hprof ao clicar em Iniciar Varredura</div>
+            <div class="item-label">{t("settings.presetDumps")}</div>
+            <div class="item-desc">{t("settings.presetDumpsDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.hprofDumps} />
         </label>
@@ -163,18 +193,16 @@
     </div>
 
     <div class="section">
-      <h2 class="section-title">Onde pesquisar e exclusões</h2>
+      <h2 class="section-title">{t("settings.sectionWhere")}</h2>
       <div class="group">
         <div class="row-item stack">
           <div class="row-head">
             <div>
-              <div class="item-label">Pastas extras na Visão Geral</div>
-              <div class="item-desc">
-                Adicione diretórios fora dos presets padrão (ex.: <span class="mono">~/Movies</span>).
-              </div>
+              <div class="item-label">{t("settings.customRootsLabel")}</div>
+              <div class="item-desc">{t("settings.customRootsDesc")}</div>
             </div>
             <button type="button" class="btn" onclick={handlePickFolder}>
-              Adicionar pasta…
+              {t("settings.btnAddFolder")}
             </button>
           </div>
 
@@ -182,7 +210,7 @@
             <input
               type="text"
               class="text-input mono"
-              placeholder="~/Movies ou /caminho/da/pasta"
+              placeholder={t("settings.customRootPlaceholder")}
               bind:value={customRootInput}
               onkeydown={(e) => {
                 if (e.key === "Enter") {
@@ -192,7 +220,7 @@
               }}
             />
             <button type="button" class="btn btn-subtle" onclick={handleAddManualRoot}>
-              Incluir
+              {t("settings.btnInclude")}
             </button>
           </div>
 
@@ -205,7 +233,7 @@
                     type="button"
                     class="chip-remove"
                     onclick={() => removeCustomRoot(root)}
-                    aria-label={`Remover ${root}`}
+                    aria-label={t("settings.removeRootAria", { path: root })}
                   >
                     ×
                   </button>
@@ -217,39 +245,39 @@
 
         <div class="row-item">
           <div>
-            <div class="item-label">Padrões excluídos</div>
-            <div class="item-desc">Aplicados na busca de dumps .hprof e arquivos grandes recursivos (separados por vírgula)</div>
+            <div class="item-label">{t("settings.excludedLabel")}</div>
+            <div class="item-desc">{t("settings.excludedDesc")}</div>
           </div>
           <input
             type="text"
             class="text-input mono narrow-text"
             bind:value={excludedInput}
-            aria-label="Padrões excluídos"
+            aria-label={t("settings.excludedLabel")}
           />
         </div>
 
         <div class="row-item stack">
           <div>
-            <div class="item-label">Pastas de busca para dumps .hprof</div>
-            <div class="item-desc">Uma pasta por linha (aceita <span class="mono">~/</span> e <span class="mono">$HOME</span>)</div>
+            <div class="item-label">{t("settings.dumpFoldersLabel")}</div>
+            <div class="item-desc">{t("settings.dumpFoldersDesc")}</div>
           </div>
           <textarea
             class="textarea-input mono"
             rows="3"
             bind:value={dumpFoldersInput}
-            aria-label="Pastas de busca para dumps .hprof"
+            aria-label={t("settings.dumpFoldersLabel")}
           ></textarea>
         </div>
       </div>
     </div>
 
     <div class="section">
-      <h2 class="section-title">Limites de varredura e profundidade</h2>
+      <h2 class="section-title">{t("settings.sectionLimits")}</h2>
       <div class="group">
         <div class="row-item">
           <div>
-            <div class="item-label">Orçamento total da varredura</div>
-            <div class="item-desc">Tempo máximo antes de marcar áreas restantes como timeout (5–3600s)</div>
+            <div class="item-label">{t("settings.budgetLabel")}</div>
+            <div class="item-desc">{t("settings.budgetDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="5" max="3600" bind:value={draft.budgetSeconds} />
@@ -259,8 +287,8 @@
 
         <div class="row-item">
           <div>
-            <div class="item-label">Timeout por área individual</div>
-            <div class="item-desc">Evita que uma pasta lenta bloqueie as demais (1–3600s)</div>
+            <div class="item-label">{t("settings.timeoutLabel")}</div>
+            <div class="item-desc">{t("settings.timeoutDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="1" max="3600" bind:value={draft.areaTimeoutSeconds} />
@@ -270,19 +298,19 @@
 
         <div class="row-item">
           <div>
-            <div class="item-label">Profundidade na Visão Geral</div>
-            <div class="item-desc">0 mede apenas a raiz de cada área; 1 lista filhos imediatos já na primeira passada</div>
+            <div class="item-label">{t("settings.depthLabel")}</div>
+            <div class="item-desc">{t("settings.depthDesc")}</div>
           </div>
           <select class="select-input" bind:value={draft.overviewDepth}>
-            <option value={0}>0 — Raízes (mais rápido)</option>
-            <option value={1}>1 — Filhos imediatos</option>
+            <option value={0}>{t("settings.depth0")}</option>
+            <option value={1}>{t("settings.depth1")}</option>
           </select>
         </div>
 
         <div class="row-item">
           <div>
-            <div class="item-label">Máximo de filhos por pasta</div>
-            <div class="item-desc">Limite de entradas inspecionadas ao explorar uma pasta (10–2000)</div>
+            <div class="item-label">{t("settings.maxChildrenLabel")}</div>
+            <div class="item-desc">{t("settings.maxChildrenDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="10" max="2000" bind:value={draft.maxChildren} />
@@ -291,8 +319,8 @@
 
         <div class="row-item">
           <div>
-            <div class="item-label">Tamanho mínimo para exibir na lista</div>
-            <div class="item-desc">0 MiB exibe tudo; valores maiores ocultam itens pequenos da lista</div>
+            <div class="item-label">{t("settings.minDisplayLabel")}</div>
+            <div class="item-desc">{t("settings.minDisplayDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="0" max="1048576" bind:value={draft.minDisplayMiB} />
@@ -303,12 +331,12 @@
     </div>
 
     <div class="section">
-      <h2 class="section-title">Arquivos grandes e Dumps .hprof</h2>
+      <h2 class="section-title">{t("settings.sectionLarge")}</h2>
       <div class="group">
         <div class="row-item">
           <div>
-            <div class="item-label">Considerar “arquivo grande” a partir de</div>
-            <div class="item-desc">Threshold padrão usado na busca recursiva de arquivos grandes</div>
+            <div class="item-label">{t("settings.largeFileLabel")}</div>
+            <div class="item-desc">{t("settings.largeFileDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="1" max="1048576" bind:value={draft.largeFileMiB} />
@@ -318,16 +346,16 @@
 
         <label class="row-item">
           <div>
-            <div class="item-label">Buscar arquivos grandes por padrão ao abrir pastas</div>
-            <div class="item-desc">Ativa automaticamente o filtro de arquivos grandes no drill-down</div>
+            <div class="item-label">{t("settings.includeLargeLabel")}</div>
+            <div class="item-desc">{t("settings.includeLargeDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.includeLargeFilesByDefault} />
         </label>
 
         <div class="row-item">
           <div>
-            <div class="item-label">Tamanho mínimo de dump .hprof</div>
-            <div class="item-desc">Arquivos .hprof menores que este valor são ignorados</div>
+            <div class="item-label">{t("settings.dumpMinSizeLabel")}</div>
+            <div class="item-desc">{t("settings.dumpMinSizeDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="0" max="1048576" bind:value={draft.dumpMinSizeMB} />
@@ -337,19 +365,19 @@
 
         <div class="row-item">
           <div>
-            <div class="item-label">Idade mínima de dump .hprof</div>
-            <div class="item-desc">0 inclui dumps recentes; padrão 7 dias</div>
+            <div class="item-label">{t("settings.dumpMinAgeLabel")}</div>
+            <div class="item-desc">{t("settings.dumpMinAgeDesc")}</div>
           </div>
           <div class="num-unit">
             <input type="number" required min="0" max="36500" bind:value={draft.dumpMinAgeDays} />
-            <span class="mono unit">dias</span>
+            <span class="mono unit">{t("settings.unitDays")}</span>
           </div>
         </div>
 
         <label class="row-item">
           <div>
-            <div class="item-label">Detectar aplicativo de origem (.hprof)</div>
-            <div class="item-desc">Identifica Android Studio, IntelliJ, Gradle, Eclipse, etc.</div>
+            <div class="item-label">{t("settings.appDetectionLabel")}</div>
+            <div class="item-desc">{t("settings.appDetectionDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.appDetection} />
         </label>
@@ -358,10 +386,10 @@
 
     <footer class="settings-footer">
       <button type="button" class="btn" disabled={saving} onclick={onReset}>
-        Restaurar padrões
+        {t("settings.btnReset")}
       </button>
       <button type="submit" class="btn btn-primary" disabled={saving}>
-        {saving ? "Salvando…" : "Salvar configurações"}
+        {saving ? t("settings.btnSaving") : t("settings.btnSave")}
       </button>
     </footer>
   </form>

@@ -4,14 +4,17 @@
     formatAgeDays,
     formatBinaryBytes,
     formatCategoryLabel,
+    formatObservationHint,
     formatRiskLabel,
     formatStatusShort,
     getCriticalWarning,
     isAttentionStatus
   } from "../lib/format";
-  import type { Observation } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { Locale, Observation } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     observation: Observation | null;
     retryingPath: string | null;
     stagingBusy: boolean;
@@ -23,6 +26,7 @@
   }
 
   let {
+    locale,
     observation,
     retryingPath,
     stagingBusy,
@@ -33,6 +37,9 @@
     onDrill
   }: Props = $props();
 
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
   let isSparse = $derived(
     observation != null &&
       observation.logicalBytes != null &&
@@ -41,16 +48,18 @@
   );
 
   let ageLabel = $derived(
-    observation && observation.modTimeUnix > 0 ? formatAgeDays(observation.modTimeUnix) : ""
+    observation && observation.modTimeUnix > 0
+      ? formatAgeDays(observation.modTimeUnix, Date.now(), locale)
+      : ""
   );
 
-  let criticalWarning = $derived(observation ? getCriticalWarning(observation) : null);
+  let criticalWarning = $derived(observation ? getCriticalWarning(observation, locale) : null);
 </script>
 
-<aside class="inspector" aria-label="Inspetor de área selecionada">
+<aside class="inspector" aria-label={t("insp.aria")}>
   {#if !observation}
     <div class="insp-empty">
-      <p>Selecione uma linha para inspecionar o caminho completo, bytes alocados vs. lógicos e a ação segura disponível.</p>
+      <p>{t("insp.empty")}</p>
     </div>
   {:else}
     {@const obs = observation}
@@ -58,10 +67,10 @@
     {@const isRetrying = retryingPath === obs.path}
 
     <div class="insp-header">
-      <h2 class="insp-title">{formatCategoryLabel(obs.category)}</h2>
+      <h2 class="insp-title">{formatCategoryLabel(obs.category, locale)}</h2>
       <div class="insp-badges">
         {#if criticalWarning}
-          <span class="tag danger">Não apagar</span>
+          <span class="tag danger">{t("list.tagDoNotDelete")}</span>
         {/if}
         {#if obs.app && obs.app !== "—"}
           <span class="tag">{obs.app}</span>
@@ -73,40 +82,44 @@
 
     <div class="kv-grid">
       <div class="kv">
-        <div class="kv-label">Alocado em disco</div>
+        <div class="kv-label">{t("insp.allocatedLabel")}</div>
         <div class="kv-val mono" class:warn-val={needsAttention}>
-          {needsAttention ? formatStatusShort(obs.status) : formatBinaryBytes(obs.allocatedBytes)}
+          {needsAttention
+            ? formatStatusShort(obs.status, locale)
+            : formatBinaryBytes(obs.allocatedBytes, locale)}
         </div>
       </div>
 
       <div class="kv">
-        <div class="kv-label">Tamanho lógico</div>
+        <div class="kv-label">{t("insp.logicalLabel")}</div>
         <div class="kv-val mono">
-          {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes) : "—"}
+          {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes, locale) : "—"}
         </div>
       </div>
 
       <div class="kv">
-        <div class="kv-label">Risco</div>
-        <div class="kv-val" class:danger-val={criticalWarning != null}>{formatRiskLabel(obs.risk)}</div>
+        <div class="kv-label">{t("insp.riskLabel")}</div>
+        <div class="kv-val" class:danger-val={criticalWarning != null}>
+          {formatRiskLabel(obs.risk, locale)}
+        </div>
       </div>
 
       <div class="kv">
-        <div class="kv-label">Modo</div>
-        <div class="kv-val">{formatActionModeLabel(obs.actionMode)}</div>
+        <div class="kv-label">{t("insp.modeLabel")}</div>
+        <div class="kv-val">{formatActionModeLabel(obs.actionMode, locale)}</div>
       </div>
     </div>
 
     {#if ageLabel || obs.hardLinks > 1 || obs.status === "partial"}
       <div class="meta-line">
         {#if ageLabel}
-          <span>Modificado {ageLabel}</span>
+          <span>{t("insp.modified", { age: ageLabel })}</span>
         {/if}
         {#if obs.hardLinks > 1}
-          <span><span class="mono">{obs.hardLinks}</span> hard links</span>
+          <span>{t("insp.hardLinks", { count: obs.hardLinks })}</span>
         {/if}
         {#if obs.status === "partial"}
-          <span class="warn-val">Medição parcial (subitens bloqueados)</span>
+          <span class="warn-val">{t("insp.partialMeasure")}</span>
         {/if}
       </div>
     {/if}
@@ -116,35 +129,38 @@
         <div><strong>{criticalWarning.title}</strong></div>
         <div class="callout-detail">{criticalWarning.reason}</div>
         {#if criticalWarning.safeAlternative}
-          <div class="callout-detail"><strong>Alternativa segura:</strong> {criticalWarning.safeAlternative}</div>
+          <div class="callout-detail">
+            <strong>{t("insp.safeAlternativeLabel")}</strong> {criticalWarning.safeAlternative}
+          </div>
         {/if}
       </div>
     {/if}
 
     {#if obs.status === "permission_denied"}
       <div class="callout warn">
-        <strong>Acesso negado pelo macOS (TCC).</strong> Esta área não foi contada como vazia. Conceda <strong>Acesso Total ao Disco</strong> em Ajustes do Sistema &gt; Privacidade e Segurança para medir o espaço ocupado.
+        <strong>{t("insp.tccTitle")}</strong> {t("insp.tccBody")}
       </div>
     {/if}
 
     <div class="callout">
-      <div><strong>Orientação:</strong> {obs.hint}</div>
+      <div><strong>{t("insp.guidanceLabel")}</strong> {formatObservationHint(obs, locale)}</div>
       {#if obs.detail}
         <div class="callout-detail">{obs.detail}</div>
       {/if}
       {#if isSparse}
         <div class="callout-detail">
-          Arquivo esparso: o tamanho lógico (<span class="mono">{formatBinaryBytes(obs.logicalBytes)}</span>) excede os blocos alocados (<span class="mono">{formatBinaryBytes(obs.allocatedBytes)}</span>). Apenas blocos alocados consomem disco.
+          {t("insp.sparseDetail", {
+            logical: formatBinaryBytes(obs.logicalBytes, locale),
+            allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+          })}
         </div>
       {/if}
-      <div class="callout-detail">
-        Em APFS, espaço alocado não garante recuperação imediata ao apagar (clones, snapshots locais e hard links podem manter os blocos).
-      </div>
+      <div class="callout-detail">{t("insp.apfsNote")}</div>
     </div>
 
     {#if obs.actionMode === "guided" && obs.guidedCommand}
       <div class="cmd-wrap">
-        <div class="cmd-label">Comando somente leitura</div>
+        <div class="cmd-label">{t("insp.guidedCmdLabel")}</div>
         <div class="cmd-box">{obs.guidedCommand}</div>
       </div>
     {/if}
@@ -157,16 +173,16 @@
           disabled={isRetrying}
           onclick={() => onRetry(obs.path, 120)}
         >
-          {isRetrying ? "Retomando área (120s)…" : "Retomar só esta área (120s)"}
+          {isRetrying ? t("insp.btnRetrying") : t("insp.btnRetry")}
         </button>
       {:else if obs.status === "permission_denied"}
         <div class="callout">
-          <strong>Somente leitura:</strong> sem permissão para inspecionar ou alterar este caminho.
+          <strong>{t("insp.permReadOnlyTitle")}</strong> {t("insp.permReadOnlyBody")}
         </div>
       {:else if obs.actionMode === "quarantine" && obs.eligible}
         {#if obs.canDrill}
           <button type="button" class="btn" onclick={() => onDrill(obs.path)}>
-            Explorar filhos da pasta
+            {t("insp.btnExploreChildren")}
           </button>
         {/if}
         <button
@@ -175,10 +191,10 @@
           disabled={stagingBusy}
           onclick={() => onStage([obs.path])}
         >
-          {stagingBusy ? "Movendo para Quarentena…" : "Mover para Quarentena"}
+          {stagingBusy ? t("insp.btnStaging") : t("insp.btnStage")}
         </button>
         <button type="button" class="btn" onclick={() => onReveal(obs.path)}>
-          Abrir no Finder
+          {t("insp.btnReveal")}
         </button>
       {:else if obs.actionMode === "guided"}
         {#if obs.guidedCommand}
@@ -187,15 +203,15 @@
             class="btn btn-primary"
             onclick={() => onCopyCommand(obs.guidedCommand)}
           >
-            Copiar comando
+            {t("insp.btnCopyCmd")}
           </button>
         {/if}
         <button type="button" class="btn" onclick={() => onReveal(obs.path)}>
-          Abrir no Finder
+          {t("insp.btnReveal")}
         </button>
       {:else}
         <div class="callout">
-          <strong>Somente leitura:</strong> caminho protegido pela política de segurança do DiskLedger. Nenhuma ação destrutiva ou de quarentena é permitida aqui.
+          <strong>{t("insp.protectedReadOnlyTitle")}</strong> {t("insp.protectedReadOnlyBody")}
         </div>
       {/if}
     </div>

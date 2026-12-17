@@ -102,7 +102,9 @@ jobs:
             gh pr edit "$EXISTING_PR" \
               --title "release: ${NEXT_TAG}" \
               --body-file "$RUNNER_TEMP/pr-body.md"
-            echo "Updated existing promotion PR #${EXISTING_PR}."
+            gh pr comment "$EXISTING_PR" \
+              --body "Priority reminder for @chrystiamjr: a promotion PR (\`${NEXT_TAG}\`) is already open and was refreshed with the latest \`control-room\` batch. No duplicate PR was created — please review (\`/reviewed\`) and merge before the next cut."
+            echo "Updated existing promotion PR #${EXISTING_PR} and posted priority reminder."
           else
             gh pr create \
               --base main \
