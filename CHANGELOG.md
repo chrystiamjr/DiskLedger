@@ -4,6 +4,11 @@ All notable changes to **DiskLedger** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-18
+
+### Features
+- **i18n:** add en-US and pt-BR localization with parity gate and promote reminder (`c8c3aee`)
+
 ## [0.1.0] - 2026-12-16
 
 ### Features
