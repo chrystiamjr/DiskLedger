@@ -345,6 +345,17 @@ function main() {
     };
   }
 
+  // 8b. translation_parity
+  {
+    const res = runStep(process.execPath, [join(root, "scripts", "check-translations.mjs")], root);
+    recordLog("translation_parity", res.stdout + res.stderr);
+    checks.translation_parity = {
+      status: res.ok ? "passed" : "failed",
+      duration_ms: res.duration_ms,
+      detail: res.ok ? res.stdout.trim() : `exit ${res.code}`
+    };
+  }
+
   // 9. process_tests
   {
     const testFiles = collectTestFiles(join(root, "scripts"));

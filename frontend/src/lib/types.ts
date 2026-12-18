@@ -39,6 +39,7 @@ export interface Observation {
   actionMode: ActionMode;
   eligible: boolean;
   hint: string;
+  hintKey?: string;
   guidedCommand: string;
   detail: string;
   allocatedBytes: number | null;
@@ -98,7 +99,12 @@ export interface PresetToggles {
   hprofDumps: boolean;
 }
 
+export type LanguagePreference = "auto" | "en-US" | "pt-BR";
+
+export type Locale = "en-US" | "pt-BR";
+
 export interface Settings {
+  language: LanguagePreference;
   presets: PresetToggles;
   customRoots: string[];
   dumpScanFolders: string[];

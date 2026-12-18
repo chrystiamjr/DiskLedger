@@ -5,9 +5,11 @@
     formatStagedAt,
     shortenHomePath
   } from "../lib/format";
-  import type { QuarantineEntry } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { Locale, QuarantineEntry } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     entries: QuarantineEntry[];
     homeDir: string;
     busyEntryId: string | null;
@@ -19,6 +21,7 @@
   }
 
   let {
+    locale,
     entries,
     homeDir,
     busyEntryId,
@@ -28,6 +31,9 @@
     onPurge,
     onDismissError
   }: Props = $props();
+
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
 
   let purgeModalOpen = $state(false);
 
@@ -52,33 +58,31 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
-<section class="quarantine-wrap" aria-label="Quarentena reversível">
+<section class="quarantine-wrap" aria-label={t("quarantine.aria")}>
   {#if errorMessage}
     <div class="q-error" role="alert">
       <div class="callout danger q-error-inner">
         <span>{errorMessage}</span>
-        <button type="button" class="btn btn-subtle" onclick={onDismissError}>Fechar</button>
+        <button type="button" class="btn btn-subtle" onclick={onDismissError}>
+          {t("quarantine.btnClose")}
+        </button>
       </div>
     </div>
   {/if}
 
   {#if entries.length === 0}
     <div class="q-empty">
-      <p class="q-empty-title">Quarentena vazia.</p>
-      <p class="q-empty-sub">
-        Itens movidos da Visão Geral ou de Dumps .hprof aparecem aqui primeiro — reversíveis com 1 clique antes de liberar espaço real em disco.
-      </p>
+      <p class="q-empty-title">{t("quarantine.emptyTitle")}</p>
+      <p class="q-empty-sub">{t("quarantine.emptySub")}</p>
     </div>
   {:else}
     <div class="q-banner">
       <div class="q-banner-text">
         <div class="q-banner-title">
-          <strong>{entries.length} item(ns) na quarentena</strong> ·
-          <span class="mono">{formatBinaryBytes(retainedBytes)}</span> ainda ocupando disco
+          <strong>{t("quarantine.bannerCount", { count: entries.length })}</strong> ·
+          {t("quarantine.bannerOccupying", { size: formatBinaryBytes(retainedBytes, locale) })}
         </div>
-        <div class="q-banner-sub">
-          Enquanto estiverem aqui, todos os itens continuam ocupando espaço e podem ser restaurados ao caminho original com 1 clique. Para liberar espaço real, confirme o esvaziamento.
-        </div>
+        <div class="q-banner-sub">{t("quarantine.bannerSub")}</div>
       </div>
       <button
         type="button"
@@ -86,7 +90,7 @@
         disabled={purging || allIds.length === 0}
         onclick={() => (purgeModalOpen = true)}
       >
-        Liberar espaço real…
+        {t("quarantine.btnFreeSpace")}
       </button>
     </div>
 
@@ -95,22 +99,25 @@
         {@const isMissing = entry.status === "missing"}
         {@const isBusy = busyEntryId === entry.id}
         <div class="q-row">
-          <div class="mono q-size">{formatBinaryBytes(entry.allocatedBytes)}</div>
+          <div class="mono q-size">{formatBinaryBytes(entry.allocatedBytes, locale)}</div>
 
           <div class="q-main">
             <div class="q-path" title={entry.originalPath}>
               {shortenHomePath(entry.originalPath, homeDir)}
             </div>
             <div class="q-sub">
-              {formatCategoryLabel(entry.category)} · movido {formatStagedAt(entry.stagedAt)}
+              {t("quarantine.movedAt", {
+                category: formatCategoryLabel(entry.category, locale),
+                when: formatStagedAt(entry.stagedAt, Date.now(), locale)
+              })}
             </div>
           </div>
 
           <div class="q-status">
             {#if isMissing}
-              <span class="tag">Ausente no disco</span>
+              <span class="tag">{t("quarantine.statusMissing")}</span>
             {:else}
-              <span class="tag warn">Ainda em disco</span>
+              <span class="tag warn">{t("quarantine.statusOnDisk")}</span>
             {/if}
           </div>
 
@@ -122,7 +129,7 @@
                 disabled={isBusy || purging}
                 onclick={() => onRestore(entry.id)}
               >
-                {isBusy ? "Restaurando…" : "Restaurar"}
+                {isBusy ? t("quarantine.btnRestoring") : t("quarantine.btnRestore")}
               </button>
             {/if}
           </div>
@@ -153,14 +160,14 @@
         }
       }}
     >
-      <h3 id="purge-modal-title">Liberar espaço real definitivamente?</h3>
+      <h3 id="purge-modal-title">{t("quarantine.modalTitle")}</h3>
       <p>
-        Você está prestes a apagar permanentemente <strong>{entries.length} item(ns)</strong>
-        (<span class="mono">{formatBinaryBytes(retainedBytes)}</span> alocados) da quarentena do DiskLedger.
+        {t("quarantine.modalBody", {
+          count: entries.length,
+          size: formatBinaryBytes(retainedBytes, locale)
+        })}
       </p>
-      <div class="callout warn">
-        Esta ação remove permanentemente apenas os itens dentro da quarentena do <strong>DiskLedger</strong> — sua Lixeira do macOS não é tocada. O espaço real liberado depende de clones, hard links e snapshots do APFS.
-      </div>
+      <div class="callout warn">{t("quarantine.modalWarn")}</div>
       <div class="modal-actions">
         <button
           type="button"
@@ -168,7 +175,7 @@
           disabled={purging}
           onclick={() => (purgeModalOpen = false)}
         >
-          Cancelar
+          {t("quarantine.btnCancel")}
         </button>
         <button
           type="button"
@@ -176,7 +183,7 @@
           disabled={purging}
           onclick={confirmPurge}
         >
-          {purging ? "Apagando…" : "Apagar definitivamente"}
+          {purging ? t("quarantine.btnPurging") : t("quarantine.btnPurgeConfirm")}
         </button>
       </div>
     </div>
@@ -341,10 +348,6 @@
     font-size: 12.5px;
     color: var(--text-secondary);
     line-height: 1.5;
-  }
-
-  .modal p strong {
-    color: var(--text-primary);
   }
 
   .modal-actions {

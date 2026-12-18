@@ -9,6 +9,9 @@ import (
 
 func TestDefaultSettingsValues(t *testing.T) {
 	s := DefaultSettings("/Users/alice")
+	if s.Language != "auto" {
+		t.Fatalf("Language = %q, want auto", s.Language)
+	}
 	if !s.Presets.Docker || !s.Presets.Simulators || !s.Presets.Applications ||
 		!s.Presets.BuildCaches || !s.Presets.UserCaches || !s.Presets.PersonalFolders || !s.Presets.HprofDumps {
 		t.Fatalf("expected all presets enabled by default, got %+v", s.Presets)
@@ -66,6 +69,7 @@ func TestSaveAndLoadSettingsRoundTrip(t *testing.T) {
 	settingsPath := filepath.Join(tmp, "nested", "settings.json")
 
 	in := DefaultSettings("/Users/alice")
+	in.Language = "en-US"
 	in.Presets.Docker = false
 	in.Presets.PersonalFolders = false
 	in.CustomRoots = []string{"~/Movies", "/Users/alice/Android/Sdk", "~/Movies"}
@@ -119,6 +123,7 @@ func TestValidateSettingsRejectsInvalidBounds(t *testing.T) {
 		{"dump min age too high", func(s *Settings) { s.DumpMinAgeDays = maxDumpMinAgeDays + 1 }},
 		{"relative custom root", func(s *Settings) { s.CustomRoots = []string{"relative/path"} }},
 		{"relative dump scan folder", func(s *Settings) { s.DumpScanFolders = []string{"relative/dumps"} }},
+		{"unsupported language", func(s *Settings) { s.Language = "fr-FR" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
