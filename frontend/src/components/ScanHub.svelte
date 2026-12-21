@@ -12,9 +12,12 @@
     progress: ProgressEvent | null;
     overviewCount: number;
     dumpsCount: number;
+    snapshotCount: number;
+    snapshotsOpen: boolean;
     onStartScan: () => void;
     onStopScan: () => void;
     onOpenSettings: () => void;
+    onToggleSnapshots: () => void;
   }
 
   let {
@@ -26,9 +29,12 @@
     progress,
     overviewCount,
     dumpsCount,
+    snapshotCount,
+    snapshotsOpen,
     onStartScan,
     onStopScan,
-    onOpenSettings
+    onOpenSettings,
+    onToggleSnapshots
   }: Props = $props();
 
   const RADIUS = 88;
@@ -162,6 +168,19 @@
         {t("hub.configure")}
       </button>
     </div>
+
+    {#if snapshotCount > 0}
+      <button
+        type="button"
+        class="snapshot-pill"
+        class:active={snapshotsOpen}
+        aria-expanded={snapshotsOpen}
+        aria-label={t("snapshots.pillAria", { count: snapshotCount })}
+        onclick={onToggleSnapshots}
+      >
+        {t("snapshots.pillLabel", { count: snapshotCount })}
+      </button>
+    {/if}
   {:else}
     <div class="live-path mono" title={progress?.currentPath || ""}>
       {livePath}
@@ -191,6 +210,7 @@
     text-align: center;
     background: var(--canvas);
     min-height: 0;
+    overflow-y: auto;
   }
 
   .hub-header {
@@ -356,6 +376,29 @@
     color: var(--text-secondary);
     flex-wrap: wrap;
     justify-content: center;
+  }
+
+  .snapshot-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 11px;
+    border-radius: 99px;
+    border: 1px solid var(--warn-border);
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .snapshot-pill:hover {
+    filter: brightness(0.97);
+  }
+
+  .snapshot-pill.active {
+    box-shadow: inset 0 0 0 1px currentColor;
   }
 
   .live-path {

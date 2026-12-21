@@ -5,6 +5,7 @@
     GetSettings,
     GetVolumeInfo,
     InspectRoot,
+    ListLocalSnapshots,
     ListQuarantine,
     PurgeQuarantine,
     ResetSettings,
@@ -24,6 +25,7 @@
   import QuarantineView from "./components/QuarantineView.svelte";
   import ScanHub from "./components/ScanHub.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import SnapshotsDrawer from "./components/SnapshotsDrawer.svelte";
   import Topbar from "./components/Topbar.svelte";
   import {
     formatQuarantineError,
@@ -50,6 +52,7 @@
     ScanDoneEvent,
     ScanMode,
     Settings,
+    SnapshotReport,
     ThemeMode,
     VolumeInfo
   } from "./lib/types";
@@ -91,6 +94,11 @@
   let purging = $state(false);
   let quarantineError = $state<string | null>(null);
 
+  let snapshotsReport = $state<SnapshotReport | null>(null);
+  let snapshotsLoading = $state(false);
+  let snapshotsDrawerOpen = $state(false);
+  let snapshotsReqId = 0;
+
   let toastMessage = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -130,6 +138,10 @@
     quarantineEntries
       .filter((entry) => entry.status === "staged")
       .reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
+  );
+
+  let snapshotCount = $derived(
+    snapshotsReport?.available ? snapshotsReport.snapshots.length : 0
   );
 
   function showToast(msg: string) {
@@ -174,6 +186,50 @@
       quarantineEntries = Array.isArray(list) ? list : [];
     } catch (err) {
       quarantineError = formatQuarantineError(err, resolvedLocale);
+    }
+  }
+
+  async function refreshSnapshots() {
+    const reqId = ++snapshotsReqId;
+    snapshotsLoading = true;
+    try {
+      const raw = await ListLocalSnapshots();
+      if (reqId !== snapshotsReqId) return;
+      snapshotsReport = {
+        available: Boolean(raw?.available),
+        unavailableReason: raw?.unavailableReason,
+        detail: raw?.detail,
+        snapshots: Array.isArray(raw?.snapshots) ? (raw.snapshots as SnapshotReport["snapshots"]) : [],
+        guidedThinCommand: raw?.guidedThinCommand ?? "",
+        checkedAtUnix: raw?.checkedAtUnix ?? 0
+      };
+    } catch (err) {
+      if (reqId !== snapshotsReqId) return;
+      snapshotsReport = {
+        available: false,
+        unavailableReason: "query_failed",
+        detail: err instanceof Error ? err.message : String(err),
+        snapshots: [],
+        guidedThinCommand: "",
+        checkedAtUnix: Math.floor(Date.now() / 1000)
+      };
+    } finally {
+      if (reqId === snapshotsReqId) {
+        snapshotsLoading = false;
+      }
+    }
+  }
+
+  function handleToggleSnapshots() {
+    snapshotsDrawerOpen = !snapshotsDrawerOpen;
+  }
+
+  function handleOpenSnapshotsFromQuarantine() {
+    activeTab = "overview";
+    snapshotsDrawerOpen = true;
+    const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
+    if (!selectedPath || !list.some((obs) => obs.path === selectedPath)) {
+      selectedPath = list[0]?.path ?? null;
     }
   }
 
@@ -624,7 +680,7 @@
     try {
       const purged = await PurgeQuarantine(entryIds);
       showToast(t("toast.purgedCount", { count: purged.length }));
-      await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
+      await Promise.all([refreshQuarantine(), refreshVolumeInfo(), refreshSnapshots()]);
     } catch (err) {
       const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;
@@ -755,6 +811,7 @@
           } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
             showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
           }
+          void refreshSnapshots();
         })
       );
 
@@ -767,6 +824,7 @@
 
     void refreshVolumeInfo();
     void refreshQuarantine();
+    void refreshSnapshots();
     void loadSettings();
 
     return () => {
@@ -807,9 +865,11 @@
       busyEntryId={busyRestoreId}
       {purging}
       errorMessage={quarantineError}
+      {snapshotCount}
       onRestore={handleRestore}
       onPurge={handlePurge}
       onDismissError={() => (quarantineError = null)}
+      onOpenSnapshots={handleOpenSnapshotsFromQuarantine}
     />
   {:else if activeTab === "settings"}
     {#if settings}
@@ -842,62 +902,81 @@
         </button>
       </section>
     {/if}
-  {:else if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
-    <ScanHub
-      locale={resolvedLocale}
-      mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
-      {volumeInfo}
-      {settings}
-      {homeDir}
-      {progress}
-      overviewCount={overviewObservations.length}
-      dumpsCount={dumpsObservations.length}
-      onStartScan={startFullScan}
-      onStopScan={() => handleCancelScan(false)}
-      onOpenSettings={() => handleSelectTab("settings")}
-    />
   {:else}
-    <main class="split">
-      <section class="list-pane">
-        <AreaList
+    {#if snapshotsDrawerOpen && activeTab === "overview"}
+      <SnapshotsDrawer
+        locale={resolvedLocale}
+        report={snapshotsReport}
+        loading={snapshotsLoading}
+        onRefresh={refreshSnapshots}
+        onClose={() => (snapshotsDrawerOpen = false)}
+        onCopyCommand={handleCopyCommand}
+      />
+    {/if}
+
+    {#if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
+      <ScanHub
+        locale={resolvedLocale}
+        mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
+        {volumeInfo}
+        {settings}
+        {homeDir}
+        {progress}
+        overviewCount={overviewObservations.length}
+        dumpsCount={dumpsObservations.length}
+        {snapshotCount}
+        snapshotsOpen={snapshotsDrawerOpen}
+        onStartScan={startFullScan}
+        onStopScan={() => handleCancelScan(false)}
+        onOpenSettings={() => handleSelectTab("settings")}
+        onToggleSnapshots={handleToggleSnapshots}
+      />
+    {:else}
+      <main class="split">
+        <section class="list-pane">
+          <AreaList
+            locale={resolvedLocale}
+            mode={activeTab === "dumps" ? "dumps" : "overview"}
+            observations={visibleObservations}
+            drillStack={activeTab === "overview" ? drillStack : []}
+            {homeDir}
+            {selectedPath}
+            {checkedPaths}
+            {isScanning}
+            {progress}
+            {retryingPath}
+            {stagingBusy}
+            {includeLargeFiles}
+            {minFileMiB}
+            minDisplayMiB={settings?.minDisplayMiB ?? 0}
+            {snapshotCount}
+            snapshotsOpen={snapshotsDrawerOpen}
+            onSelect={handleSelectObservation}
+            onToggleCheck={handleToggleCheck}
+            onClearChecks={handleClearChecks}
+            onDrill={handleDrill}
+            onNavigateBreadcrumb={handleNavigateBreadcrumb}
+            onRetry={handleRetryArea}
+            onBulkStage={handleBulkStage}
+            onToggleLargeFiles={handleToggleLargeFiles}
+            onChangeMinFileMiB={handleChangeMinFileMiB}
+            onToggleSnapshots={handleToggleSnapshots}
+          />
+        </section>
+
+        <Inspector
           locale={resolvedLocale}
-          mode={activeTab === "dumps" ? "dumps" : "overview"}
-          observations={visibleObservations}
-          drillStack={activeTab === "overview" ? drillStack : []}
-          {homeDir}
-          {selectedPath}
-          {checkedPaths}
-          {isScanning}
-          {progress}
+          observation={selectedObservation}
           {retryingPath}
           {stagingBusy}
-          {includeLargeFiles}
-          {minFileMiB}
-          minDisplayMiB={settings?.minDisplayMiB ?? 0}
-          onSelect={handleSelectObservation}
-          onToggleCheck={handleToggleCheck}
-          onClearChecks={handleClearChecks}
-          onDrill={handleDrill}
-          onNavigateBreadcrumb={handleNavigateBreadcrumb}
+          onStage={handleStagePaths}
+          onCopyCommand={handleCopyCommand}
+          onReveal={handleRevealInFinder}
           onRetry={handleRetryArea}
-          onBulkStage={handleBulkStage}
-          onToggleLargeFiles={handleToggleLargeFiles}
-          onChangeMinFileMiB={handleChangeMinFileMiB}
+          onDrill={handleDrill}
         />
-      </section>
-
-      <Inspector
-        locale={resolvedLocale}
-        observation={selectedObservation}
-        {retryingPath}
-        {stagingBusy}
-        onStage={handleStagePaths}
-        onCopyCommand={handleCopyCommand}
-        onReveal={handleRevealInFinder}
-        onRetry={handleRetryArea}
-        onDrill={handleDrill}
-      />
-    </main>
+      </main>
+    {/if}
   {/if}
 
   {#if toastMessage}
