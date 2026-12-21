@@ -146,3 +146,14 @@ export interface SnapshotReport {
   guidedThinCommand: string;
   checkedAtUnix: number;
 }
+
+export type ReportFormat = "json" | "markdown";
+
+export interface ExportReportResult {
+  saved: boolean;
+  cancelled: boolean;
+  path?: string;
+  displayPath?: string;
+  format: ReportFormat;
+  bytesWritten: number;
+}

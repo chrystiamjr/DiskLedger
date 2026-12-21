@@ -13,7 +13,7 @@
     splitObservations
   } from "../lib/format";
   import { translate, type MessageKey } from "../lib/i18n";
-  import type { Locale, Observation, ProgressEvent } from "../lib/types";
+  import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
 
   interface Props {
     locale: Locale;
@@ -32,6 +32,8 @@
     minDisplayMiB: number;
     snapshotCount: number;
     snapshotsOpen: boolean;
+    canExport: boolean;
+    exporting: boolean;
     onSelect: (obs: Observation) => void;
     onToggleCheck: (path: string, checked: boolean) => void;
     onClearChecks: () => void;
@@ -42,6 +44,7 @@
     onToggleLargeFiles: (enabled: boolean) => void;
     onChangeMinFileMiB: (mib: number) => void;
     onToggleSnapshots: () => void;
+    onExport: (format: ReportFormat) => void;
   }
 
   let {
@@ -61,6 +64,8 @@
     minDisplayMiB,
     snapshotCount,
     snapshotsOpen,
+    canExport,
+    exporting,
     onSelect,
     onToggleCheck,
     onClearChecks,
@@ -70,7 +75,8 @@
     onBulkStage,
     onToggleLargeFiles,
     onChangeMinFileMiB,
-    onToggleSnapshots
+    onToggleSnapshots,
+    onExport
   }: Props = $props();
 
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
@@ -79,18 +85,49 @@
   let showAllBelowMin = $state(false);
   let showLegend = $state(false);
   let legendAnchorEl = $state<HTMLDivElement | null>(null);
+  let showExportMenu = $state(false);
+  let exportAnchorEl = $state<HTMLDivElement | null>(null);
+  let exportDisabled = $derived(isScanning || exporting || !canExport);
+
+  $effect(() => {
+    if (exportDisabled && showExportMenu) {
+      showExportMenu = false;
+    }
+  });
+
+  function toggleLegend() {
+    const next = !showLegend;
+    showLegend = next;
+    if (next) showExportMenu = false;
+  }
+
+  function toggleExportMenu() {
+    if (exportDisabled) return;
+    const next = !showExportMenu;
+    showExportMenu = next;
+    if (next) showLegend = false;
+  }
+
+  function handleChooseExport(format: ReportFormat) {
+    showExportMenu = false;
+    if (exportDisabled) return;
+    onExport(format);
+  }
 
   function handleWindowClick(event: MouseEvent) {
-    if (!showLegend) return;
-    if (legendAnchorEl && event.target instanceof Node && legendAnchorEl.contains(event.target)) {
-      return;
+    const target = event.target instanceof Node ? event.target : null;
+    if (showLegend && !(target && legendAnchorEl?.contains(target))) {
+      showLegend = false;
     }
-    showLegend = false;
+    if (showExportMenu && !(target && exportAnchorEl?.contains(target))) {
+      showExportMenu = false;
+    }
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (showLegend && event.key === "Escape") {
-      showLegend = false;
+    if (event.key === "Escape") {
+      if (showLegend) showLegend = false;
+      if (showExportMenu) showExportMenu = false;
     }
   }
   let grouped = $derived(splitObservations(observations));
@@ -297,6 +334,45 @@
         </button>
       {/if}
 
+      <div class="export-anchor" bind:this={exportAnchorEl}>
+        <button
+          type="button"
+          class="export-btn"
+          disabled={exportDisabled}
+          aria-expanded={showExportMenu && !exportDisabled}
+          aria-haspopup="menu"
+          aria-label={t("export.buttonAria")}
+          title={t("export.buttonAria")}
+          onclick={toggleExportMenu}
+        >
+          <span>{exporting ? t("export.exporting") : t("export.button")}</span>
+          <span class="export-caret" aria-hidden="true">▾</span>
+        </button>
+
+        {#if showExportMenu && !exportDisabled}
+          <div class="export-popover" role="menu" aria-label={t("export.menuAria")}>
+            <button
+              type="button"
+              class="export-option"
+              role="menuitem"
+              onclick={() => handleChooseExport("markdown")}
+            >
+              <strong>{t("export.markdownTitle")}</strong>
+              <span>{t("export.markdownDesc")}</span>
+            </button>
+            <button
+              type="button"
+              class="export-option"
+              role="menuitem"
+              onclick={() => handleChooseExport("json")}
+            >
+              <strong>{t("export.jsonTitle")}</strong>
+              <span>{t("export.jsonDesc")}</span>
+            </button>
+          </div>
+        {/if}
+      </div>
+
       <div class="legend-anchor" bind:this={legendAnchorEl}>
         <button
           type="button"
@@ -305,7 +381,7 @@
           aria-haspopup="dialog"
           aria-label={t("list.legendAria")}
           title={t("list.legendAria")}
-          onclick={() => (showLegend = !showLegend)}
+          onclick={toggleLegend}
         >
           <span class="legend-icon" aria-hidden="true">?</span>
           <span>{t("list.legendButton")}</span>
@@ -644,6 +720,97 @@
 
   .snapshot-pill.active {
     box-shadow: inset 0 0 0 1px currentColor;
+  }
+
+  .export-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .export-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .export-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--row-hover);
+  }
+
+  .export-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .export-caret {
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .export-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 264px;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+  }
+
+  .export-option {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .export-option:hover {
+    background: var(--row-hover);
+  }
+
+  .export-option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .export-option strong {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .export-option span {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-secondary);
   }
 
   .legend-anchor {

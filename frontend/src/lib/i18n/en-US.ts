@@ -206,6 +206,18 @@ export const enUS = {
   "snapshots.copyThinCmdAria": "Copy guided thin command",
   "snapshots.checkedAt": "Checked {when}",
 
+  // Export Diagnostic Report
+  "export.button": "Export",
+  "export.buttonAria": "Export diagnostic report",
+  "export.menuAria": "Export format options",
+  "export.markdownTitle": "Markdown (.md)",
+  "export.markdownDesc": "Human-readable summary with tables and guidance.",
+  "export.jsonTitle": "JSON (.json)",
+  "export.jsonDesc": "Structured report (v1 schema) with redacted paths.",
+  "export.exporting": "Exporting…",
+  "export.toastSaved": "Report saved to {path}",
+  "export.toastError": "Failed to export report: {error}",
+
   // SettingsView
   "settings.title": "Scan Settings",
   "settings.subtitlePrefix": "Saved to",

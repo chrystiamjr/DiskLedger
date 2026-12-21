@@ -18,7 +18,7 @@ Planned enhancements for **DiskLedger** (Go + Wails v2 + Svelte 5 desktop app), 
 ## Desktop UX & Controls
 
 - **Localization (i18n)** *(Shipped)* — language switch between `pt-BR` and `en-US` in **Configurações**.
-- **Export Diagnostic Report** — save a read-only JSON or Markdown storage summary from the GUI for sharing or historical tracking.
+- **Export Diagnostic Report** *(Shipped)* — save a read-only JSON or Markdown storage summary from the GUI for sharing or historical tracking.
 - **Quarantine Retention Reminder** — optional indicator when items have stayed in Quarantine for more than N days without being restored or purged.
 - **Custom Keyboard Shortcuts** — quick navigation between tabs, drill-down back, and Inspector actions.
 
