@@ -951,7 +951,7 @@ func TestApp_ListLocalSnapshots_UsesInjectedFn(t *testing.T) {
 
 func TestApp_ExportDiagnosticReport_SavesFileAndRedacts(t *testing.T) {
 	homeDir := t.TempDir()
-	outPath := filepath.Join(t.TempDir(), "out.json")
+	outPath := filepath.Join(homeDir, "out.json")
 	alloc := int64(4096)
 
 	var gotTitle, gotDefaultFilename, gotExt string
@@ -1008,6 +1008,9 @@ func TestApp_ExportDiagnosticReport_SavesFileAndRedacts(t *testing.T) {
 	}
 	if res.Path != outPath {
 		t.Fatalf("expected Path %q, got %q", outPath, res.Path)
+	}
+	if res.DisplayPath != "~/out.json" {
+		t.Fatalf("expected DisplayPath %q, got %q", "~/out.json", res.DisplayPath)
 	}
 	if res.Format != report.FormatJSON {
 		t.Fatalf("expected Format %q, got %q", report.FormatJSON, res.Format)

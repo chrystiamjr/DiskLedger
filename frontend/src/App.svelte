@@ -260,7 +260,7 @@
         drillItems: drillStack.length > 0 ? inspectObservations : [],
         snapshots: snapshotsReport ?? {
           available: false,
-          unavailableReason: "query_failed",
+          unavailableReason: "",
           snapshots: [],
           guidedThinCommand: "",
           checkedAtUnix: 0

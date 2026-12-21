@@ -545,6 +545,9 @@ func TestRender_JSONAndLocalizedMarkdown(t *testing.T) {
 				t.Fatalf("pt-BR markdown missing %q:\n%s", want, md)
 			}
 		}
+		if strings.Contains(md, "thinlocalsnapshots") {
+			t.Fatalf("pt-BR markdown unexpectedly emitted thin command for 0 snapshots:\n%s", md)
+		}
 	})
 
 	t.Run("markdown attention includes not_scanned and excludes complete", func(t *testing.T) {
@@ -628,6 +631,7 @@ func TestRender_JSONAndLocalizedMarkdown(t *testing.T) {
 			Snapshots: snapshots.Report{
 				Available:         false,
 				UnavailableReason: "tmutil_unavailable",
+				GuidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1",
 			},
 		}
 		doc, err := BuildDocument(req, home, now)
@@ -648,6 +652,9 @@ func TestRender_JSONAndLocalizedMarkdown(t *testing.T) {
 			if !strings.Contains(md, want) {
 				t.Fatalf("markdown missing %q:\n%s", want, md)
 			}
+		}
+		if strings.Contains(md, "thinlocalsnapshots") {
+			t.Fatalf("markdown unexpectedly emitted thin command when snapshots are unavailable:\n%s", md)
 		}
 	})
 }

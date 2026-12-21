@@ -612,7 +612,7 @@ func renderMarkdown(doc Document) string {
 			b.WriteByte('\n')
 		}
 	}
-	if doc.Snapshots.GuidedThinCommand != "" {
+	if doc.Snapshots.Available && doc.Snapshots.Count > 0 && doc.Snapshots.GuidedThinCommand != "" {
 		writef(&b, "- **%s:** `%s`\n\n", l.snapshotsThinCmd, stripNewlines(doc.Snapshots.GuidedThinCommand))
 	}
 
