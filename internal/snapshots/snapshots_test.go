@@ -240,7 +240,7 @@ func TestListLocalSnapshots_SortingTieBreakAndMalformedTimestamp(t *testing.T) {
 		}, "\n")), nil
 	}
 
-	report := ListLocalSnapshots(nil, runner, []string{"/"})
+	report := ListLocalSnapshots(context.Background(), runner, []string{"/"})
 	if !report.Available {
 		t.Fatalf("expected Available=true")
 	}
