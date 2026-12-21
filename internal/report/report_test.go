@@ -547,6 +547,81 @@ func TestRender_JSONAndLocalizedMarkdown(t *testing.T) {
 		}
 	})
 
+	t.Run("markdown attention includes not_scanned and excludes complete", func(t *testing.T) {
+		req := ExportRequest{
+			Locale: "en-US",
+			Overview: []scanner.Observation{
+				{
+					ID:     "dir:/Users/alice/skipped",
+					Path:   "/Users/alice/skipped",
+					Kind:   "directory",
+					Status: scanner.StatusNotScanned,
+					Detail: "budget exhausted",
+				},
+				{
+					ID:     "dir:/Users/alice/ok",
+					Path:   "/Users/alice/ok",
+					Kind:   "directory",
+					Status: scanner.StatusComplete,
+					Detail: "fully scanned",
+				},
+				{
+					ID:     "dir:/Users/alice/denied",
+					Path:   "/Users/alice/denied",
+					Kind:   "directory",
+					Status: scanner.StatusPermissionDenied,
+				},
+				{
+					ID:     "dir:/Users/alice/timed-out",
+					Path:   "/Users/alice/timed-out",
+					Kind:   "directory",
+					Status: scanner.StatusTimeout,
+				},
+				{
+					ID:     "dir:/Users/alice/part",
+					Path:   "/Users/alice/part",
+					Kind:   "directory",
+					Status: scanner.StatusPartial,
+				},
+				{
+					ID:     "dir:/Users/alice/cancel",
+					Path:   "/Users/alice/cancel",
+					Kind:   "directory",
+					Status: scanner.StatusCancelled,
+				},
+			},
+		}
+		doc, err := BuildDocument(req, home, now)
+		if err != nil {
+			t.Fatalf("BuildDocument failed: %v", err)
+		}
+		out, err := Render(doc, FormatMarkdown)
+		if err != nil {
+			t.Fatalf("Render Markdown failed: %v", err)
+		}
+		md := string(out)
+		start := strings.Index(md, "## Attention / Permissions / Timeouts")
+		end := strings.Index(md, "## APFS Local Snapshots")
+		if start < 0 || end <= start {
+			t.Fatalf("could not isolate Attention section:\n%s", md)
+		}
+		section := md[start:end]
+		for _, want := range []string{
+			"~/skipped | not_scanned | budget exhausted",
+			"~/denied | permission_denied",
+			"~/timed-out | timeout",
+			"~/part | partial",
+			"~/cancel | cancelled",
+		} {
+			if !strings.Contains(section, want) {
+				t.Fatalf("Attention section missing %q:\n%s", want, section)
+			}
+		}
+		if strings.Contains(section, "~/ok") {
+			t.Fatalf("Attention section unexpectedly included complete item:\n%s", section)
+		}
+	})
+
 	t.Run("markdown unavailable snapshots and empty sections", func(t *testing.T) {
 		req := ExportRequest{
 			Locale: "en-US",

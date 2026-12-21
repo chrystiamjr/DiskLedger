@@ -514,37 +514,37 @@ func renderMarkdown(doc Document) string {
 	l := labelsFor(locale)
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "# %s\n\n", l.title)
-	fmt.Fprintf(&b, "- **%s:** %s\n", l.generatedAt, stripNewlines(doc.GeneratedAt))
-	fmt.Fprintf(&b, "- **%s:** %s\n\n", l.locale, locale)
+	writef(&b, "# %s\n\n", l.title)
+	writef(&b, "- **%s:** %s\n", l.generatedAt, stripNewlines(doc.GeneratedAt))
+	writef(&b, "- **%s:** %s\n\n", l.locale, locale)
 
 	// Volume summary
-	fmt.Fprintf(&b, "## %s\n\n", l.volumeHeading)
+	writef(&b, "## %s\n\n", l.volumeHeading)
 	if doc.Volume.Path != "" {
-		fmt.Fprintf(&b, "- **%s:** %s\n", l.path, stripNewlines(doc.Volume.Path))
+		writef(&b, "- **%s:** %s\n", l.path, stripNewlines(doc.Volume.Path))
 	}
-	fmt.Fprintf(&b, "- **%s:** %s\n", l.total, formatBinaryUint64(doc.Volume.TotalBytes, locale))
-	fmt.Fprintf(&b, "- **%s:** %s\n", l.used, formatBinaryUint64(doc.Volume.UsedBytes, locale))
-	fmt.Fprintf(&b, "- **%s:** %s\n\n", l.available, formatBinaryUint64(doc.Volume.AvailableBytes, locale))
+	writef(&b, "- **%s:** %s\n", l.total, formatBinaryUint64(doc.Volume.TotalBytes, locale))
+	writef(&b, "- **%s:** %s\n", l.used, formatBinaryUint64(doc.Volume.UsedBytes, locale))
+	writef(&b, "- **%s:** %s\n\n", l.available, formatBinaryUint64(doc.Volume.AvailableBytes, locale))
 
 	// Measured areas
-	fmt.Fprintf(&b, "## %s\n\n", l.measuredHeading)
+	writef(&b, "## %s\n\n", l.measuredHeading)
 	if len(doc.Overview) == 0 {
-		fmt.Fprintf(&b, "%s\n\n", l.noMeasured)
+		writef(&b, "%s\n\n", l.noMeasured)
 	} else {
 		writeAreaTable(&b, l, locale, doc.Overview)
 	}
 
 	// Attention / Permissions / Timeouts
-	fmt.Fprintf(&b, "## %s\n\n", l.attentionHeading)
+	writef(&b, "## %s\n\n", l.attentionHeading)
 	attention := collectAttentionItems(doc)
 	if len(attention) == 0 {
-		fmt.Fprintf(&b, "%s\n\n", l.noAttention)
+		writef(&b, "%s\n\n", l.noAttention)
 	} else {
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", l.colPath, l.colStatus, l.colDetail)
+		writef(&b, "| %s | %s | %s |\n", l.colPath, l.colStatus, l.colDetail)
 		b.WriteString("| --- | --- | --- |\n")
 		for _, item := range attention {
-			fmt.Fprintf(&b, "| %s | %s | %s |\n",
+			writef(&b, "| %s | %s | %s |\n",
 				escapeTableCell(item.Path),
 				escapeTableCell(item.Status),
 				escapeTableCell(item.Detail),
@@ -555,11 +555,11 @@ func renderMarkdown(doc Document) string {
 
 	// Detected dumps
 	if len(doc.Dumps) > 0 {
-		fmt.Fprintf(&b, "## %s\n\n", l.dumpsHeading)
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", l.colPath, l.colApp, l.colRisk, l.colStatus, l.colAllocated)
+		writef(&b, "## %s\n\n", l.dumpsHeading)
+		writef(&b, "| %s | %s | %s | %s | %s |\n", l.colPath, l.colApp, l.colRisk, l.colStatus, l.colAllocated)
 		b.WriteString("| --- | --- | --- | --- | --- |\n")
 		for _, item := range doc.Dumps {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+			writef(&b, "| %s | %s | %s | %s | %s |\n",
 				escapeTableCell(item.Path),
 				escapeTableCell(item.App),
 				escapeTableCell(item.Risk),
@@ -572,36 +572,36 @@ func renderMarkdown(doc Document) string {
 
 	// Inspected folder / Drill-down
 	if doc.Drill != nil {
-		fmt.Fprintf(&b, "## %s\n\n", l.drillHeading)
+		writef(&b, "## %s\n\n", l.drillHeading)
 		if doc.Drill.Path != "" {
-			fmt.Fprintf(&b, "- **%s:** %s\n\n", l.path, stripNewlines(doc.Drill.Path))
+			writef(&b, "- **%s:** %s\n\n", l.path, stripNewlines(doc.Drill.Path))
 		}
 		if len(doc.Drill.Items) == 0 {
-			fmt.Fprintf(&b, "%s\n\n", l.drillEmpty)
+			writef(&b, "%s\n\n", l.drillEmpty)
 		} else {
 			writeAreaTable(&b, l, locale, doc.Drill.Items)
 		}
 	}
 
 	// APFS Local Snapshots
-	fmt.Fprintf(&b, "## %s\n\n", l.snapshotsHeading)
-	fmt.Fprintf(&b, "%s\n\n", l.snapshotsNote)
+	writef(&b, "## %s\n\n", l.snapshotsHeading)
+	writef(&b, "%s\n\n", l.snapshotsNote)
 	if !doc.Snapshots.Available {
-		fmt.Fprintf(&b, "%s", l.snapshotsUnavail)
+		writef(&b, "%s", l.snapshotsUnavail)
 		if doc.Snapshots.UnavailableReason != "" {
-			fmt.Fprintf(&b, " (%s: %s)", l.snapshotsReason, stripNewlines(doc.Snapshots.UnavailableReason))
+			writef(&b, " (%s: %s)", l.snapshotsReason, stripNewlines(doc.Snapshots.UnavailableReason))
 		}
 		b.WriteString("\n\n")
 	} else {
-		fmt.Fprintf(&b, "- **%s:** %d\n\n", l.snapshotsCount, doc.Snapshots.Count)
+		writef(&b, "- **%s:** %d\n\n", l.snapshotsCount, doc.Snapshots.Count)
 		if len(doc.Snapshots.Items) == 0 {
-			fmt.Fprintf(&b, "%s\n\n", l.snapshotsEmpty)
+			writef(&b, "%s\n\n", l.snapshotsEmpty)
 		} else {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+			writef(&b, "| %s | %s | %s | %s | %s |\n",
 				l.colSnapshot, l.colVolume, l.colKind, l.colCreated, l.colGuidedCmd)
 			b.WriteString("| --- | --- | --- | --- | --- |\n")
 			for _, snap := range doc.Snapshots.Items {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+				writef(&b, "| %s | %s | %s | %s | %s |\n",
 					escapeTableCell(snap.Name),
 					escapeTableCell(snap.Volume),
 					escapeTableCell(snap.Kind),
@@ -613,23 +613,27 @@ func renderMarkdown(doc Document) string {
 		}
 	}
 	if doc.Snapshots.GuidedThinCommand != "" {
-		fmt.Fprintf(&b, "- **%s:** `%s`\n\n", l.snapshotsThinCmd, stripNewlines(doc.Snapshots.GuidedThinCommand))
+		writef(&b, "- **%s:** `%s`\n\n", l.snapshotsThinCmd, stripNewlines(doc.Snapshots.GuidedThinCommand))
 	}
 
 	// Quarantine summary
-	fmt.Fprintf(&b, "## %s\n\n", l.quarantineHeading)
-	fmt.Fprintf(&b, "- **%s:** %d\n", l.quarantineItems, doc.Quarantine.Count)
-	fmt.Fprintf(&b, "- **%s:** %s\n", l.quarantineTotalSize, formatBinaryInt64(doc.Quarantine.Bytes, locale))
+	writef(&b, "## %s\n\n", l.quarantineHeading)
+	writef(&b, "- **%s:** %d\n", l.quarantineItems, doc.Quarantine.Count)
+	writef(&b, "- **%s:** %s\n", l.quarantineTotalSize, formatBinaryInt64(doc.Quarantine.Bytes, locale))
 
 	return b.String()
 }
 
+func writef(b *strings.Builder, format string, args ...any) {
+	_, _ = fmt.Fprintf(b, format, args...)
+}
+
 func writeAreaTable(b *strings.Builder, l mdLabels, locale string, items []ObservationItem) {
-	fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n",
+	writef(b, "| %s | %s | %s | %s | %s |\n",
 		l.colPath, l.colCategory, l.colRisk, l.colStatus, l.colAllocated)
 	b.WriteString("| --- | --- | --- | --- | --- |\n")
 	for _, item := range items {
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n",
+		writef(b, "| %s | %s | %s | %s | %s |\n",
 			escapeTableCell(item.Path),
 			escapeTableCell(item.Category),
 			escapeTableCell(item.Risk),
@@ -659,7 +663,11 @@ func collectAttentionItems(doc Document) []ObservationItem {
 
 func isAttentionStatus(status string) bool {
 	switch scanner.Status(status) {
-	case scanner.StatusTimeout, scanner.StatusPermissionDenied, scanner.StatusPartial, scanner.StatusCancelled:
+	case scanner.StatusTimeout,
+		scanner.StatusPermissionDenied,
+		scanner.StatusPartial,
+		scanner.StatusCancelled,
+		scanner.StatusNotScanned:
 		return true
 	default:
 		return false
