@@ -192,7 +192,7 @@ export const enUS = {
     "APFS local snapshot inspection requires macOS tmutil, which could not be found on this system.",
   "snapshots.unavailableQueryTitle": "Could not query local snapshots",
   "snapshots.unavailableQueryBody":
-    "tmutil returned an error while listing local snapshots on this volume.",
+    "tmutil returned an error while listing local snapshots on the checked volumes.",
   "snapshots.emptyTitle": "No local snapshots found",
   "snapshots.emptyBody":
     "No APFS local snapshots are currently retaining purgeable space on the checked volumes.",
@@ -200,8 +200,10 @@ export const enUS = {
   "snapshots.kindSystem": "macOS managed",
   "snapshots.volumeLabel": "Volume {volume}",
   "snapshots.copyDeleteCmd": "Copy command",
+  "snapshots.copyDeleteCmdAria": "Copy delete command for {name}",
   "snapshots.thinLabel": "Guided thin command (read-only suggestion — run manually in Terminal)",
   "snapshots.copyThinCmd": "Copy command",
+  "snapshots.copyThinCmdAria": "Copy guided thin command",
   "snapshots.checkedAt": "Checked {when}",
 
   // SettingsView

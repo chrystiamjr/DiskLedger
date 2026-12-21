@@ -354,3 +354,87 @@ func TestDefaultRunner_MissingBinary(t *testing.T) {
 		t.Fatalf("expected exec.ErrNotFound, got %v", err)
 	}
 }
+
+func TestListLocalSnapshots_VolumeGroupHeaderAndNonAppleOutputFiltered(t *testing.T) {
+	t.Run("header and warning only produces zero snapshots", func(t *testing.T) {
+		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return []byte(strings.Join([]string{
+				"Snapshots for volume group containing disk /:",
+				"tmutil: warning: unexpected diagnostic message",
+				"",
+			}, "\n")), nil
+		}
+
+		report := ListLocalSnapshots(context.Background(), runner, []string{"/"})
+		if !report.Available {
+			t.Fatalf("expected Available=true, got false (reason=%q, detail=%q)", report.UnavailableReason, report.Detail)
+		}
+		if len(report.Snapshots) != 0 {
+			t.Fatalf("expected 0 snapshots, got %d: %#v", len(report.Snapshots), report.Snapshots)
+		}
+	})
+
+	t.Run("filters non-apple warnings while keeping real snapshots", func(t *testing.T) {
+		runner := func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return []byte(strings.Join([]string{
+				"Snapshots for volume group containing disk /:",
+				"Warning: non-snapshot line should be ignored",
+				"com.apple.TimeMachine.2026-12-17-120000.local",
+				"com.apple.os.update-9A3B12E0",
+			}, "\n")), nil
+		}
+
+		report := ListLocalSnapshots(context.Background(), runner, []string{"/"})
+		if !report.Available {
+			t.Fatalf("expected Available=true, got false (reason=%q, detail=%q)", report.UnavailableReason, report.Detail)
+		}
+		if len(report.Snapshots) != 2 {
+			t.Fatalf("expected 2 real snapshots, got %d: %#v", len(report.Snapshots), report.Snapshots)
+		}
+		if report.Snapshots[0].Name != "com.apple.TimeMachine.2026-12-17-120000.local" || report.Snapshots[0].Kind != KindTimeMachine {
+			t.Fatalf("unexpected first snapshot: %#v", report.Snapshots[0])
+		}
+		if report.Snapshots[1].Name != "com.apple.os.update-9A3B12E0" || report.Snapshots[1].Kind != KindSystem {
+			t.Fatalf("unexpected second snapshot: %#v", report.Snapshots[1])
+		}
+	})
+}
+
+func TestListLocalSnapshots_PreservesPriorVolumeErrorAndExitErrorStderr(t *testing.T) {
+	t.Run("ErrNotFound after prior volume error reports query_failed with both errors", func(t *testing.T) {
+		runner := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[1] == "/" {
+				return []byte("permission denied"), errors.New("exit status 1")
+			}
+			return nil, exec.ErrNotFound
+		}
+
+		report := ListLocalSnapshots(context.Background(), runner, DefaultVolumes())
+		if report.Available {
+			t.Fatalf("expected Available=false")
+		}
+		if report.UnavailableReason != "query_failed" {
+			t.Fatalf("expected UnavailableReason='query_failed', got %q", report.UnavailableReason)
+		}
+		if !strings.Contains(report.Detail, "permission denied") {
+			t.Fatalf("expected Detail to preserve prior volume error, got %q", report.Detail)
+		}
+		if !strings.Contains(report.Detail, exec.ErrNotFound.Error()) {
+			t.Fatalf("expected Detail to include subsequent ErrNotFound, got %q", report.Detail)
+		}
+	})
+
+	t.Run("formatVolumeError preserves trimmed ExitError stderr over stdout", func(t *testing.T) {
+		_, err := defaultRunner(context.Background(), "sh", "-c", "echo 'Snapshots for disk /:'; echo '  operation denied  ' >&2; exit 1")
+		if err == nil {
+			t.Fatalf("expected command error")
+		}
+		formatted := formatVolumeError("/", []byte("Snapshots for disk /:\n"), err)
+		if !strings.Contains(formatted, "operation denied") {
+			t.Fatalf("expected stderr in formatted error, got %q", formatted)
+		}
+		if strings.Contains(formatted, "Snapshots for disk /:") {
+			t.Fatalf("expected stderr to take precedence over stdout, got %q", formatted)
+		}
+	})
+}

@@ -195,7 +195,7 @@ export const ptBR: Record<MessageKey, string> = {
     "A inspeção de snapshots locais APFS exige o utilitário tmutil do macOS, não encontrado neste sistema.",
   "snapshots.unavailableQueryTitle": "Não foi possível consultar os snapshots locais",
   "snapshots.unavailableQueryBody":
-    "O tmutil retornou um erro ao listar os snapshots locais neste volume.",
+    "O tmutil retornou um erro ao listar os snapshots locais nos volumes verificados.",
   "snapshots.emptyTitle": "Nenhum snapshot local encontrado",
   "snapshots.emptyBody":
     "Nenhum snapshot local APFS está retendo espaço purgável nos volumes verificados no momento.",
@@ -203,9 +203,11 @@ export const ptBR: Record<MessageKey, string> = {
   "snapshots.kindSystem": "Gerenciado pelo macOS",
   "snapshots.volumeLabel": "Volume {volume}",
   "snapshots.copyDeleteCmd": "Copiar comando",
+  "snapshots.copyDeleteCmdAria": "Copiar comando de exclusão para {name}",
   "snapshots.thinLabel":
     "Comando guiado de redução (sugestão somente leitura — execute manualmente no Terminal)",
   "snapshots.copyThinCmd": "Copiar comando",
+  "snapshots.copyThinCmdAria": "Copiar comando guiado de redução",
   "snapshots.checkedAt": "Verificado em {when}",
 
   // SettingsView

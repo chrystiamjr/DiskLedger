@@ -105,6 +105,7 @@
                 type="button"
                 class="btn btn-subtle"
                 title={snap.guidedDeleteCommand}
+                aria-label={t("snapshots.copyDeleteCmdAria", { name: snap.name })}
                 onclick={() => onCopyCommand(snap.guidedDeleteCommand ?? "")}
               >
                 {t("snapshots.copyDeleteCmd")}
@@ -126,6 +127,7 @@
         <button
           type="button"
           class="btn btn-subtle"
+          aria-label={t("snapshots.copyThinCmdAria")}
           onclick={() => onCopyCommand(report.guidedThinCommand)}
         >
           {t("snapshots.copyThinCmd")}

@@ -680,7 +680,8 @@
     try {
       const purged = await PurgeQuarantine(entryIds);
       showToast(t("toast.purgedCount", { count: purged.length }));
-      await Promise.all([refreshQuarantine(), refreshVolumeInfo(), refreshSnapshots()]);
+      void refreshSnapshots();
+      await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
     } catch (err) {
       const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;

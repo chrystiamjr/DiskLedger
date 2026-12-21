@@ -142,7 +142,7 @@ export namespace scanner {
 }
 
 export namespace snapshots {
-	
+
 	export class LocalSnapshot {
 	    name: string;
 	    volume: string;
@@ -150,11 +150,11 @@ export namespace snapshots {
 	    createdAtUnix?: number;
 	    kind: string;
 	    guidedDeleteCommand?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new LocalSnapshot(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -172,11 +172,11 @@ export namespace snapshots {
 	    snapshots: LocalSnapshot[];
 	    guidedThinCommand: string;
 	    checkedAtUnix: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.available = source["available"];
@@ -186,7 +186,7 @@ export namespace snapshots {
 	        this.guidedThinCommand = source["guidedThinCommand"];
 	        this.checkedAtUnix = source["checkedAtUnix"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;

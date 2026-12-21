@@ -204,13 +204,21 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     padding: 32px 24px;
     gap: 22px;
     text-align: center;
     background: var(--canvas);
     min-height: 0;
     overflow-y: auto;
+  }
+
+  .hub > :first-child {
+    margin-top: auto;
+  }
+
+  .hub > :last-child {
+    margin-bottom: auto;
   }
 
   .hub-header {

@@ -47,7 +47,7 @@ type Report struct {
 	CheckedAtUnix     int64           `json:"checkedAtUnix"`
 }
 
-// CommandRunner executes a system command and returns its combined output.
+// CommandRunner executes a system command and returns its stdout output.
 type CommandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 // DefaultVolumes returns the default APFS mount points queried for local snapshots.
@@ -56,7 +56,7 @@ func DefaultVolumes() []string {
 }
 
 func defaultRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // ListLocalSnapshots performs a strictly read-only query of APFS local snapshots
@@ -91,7 +91,7 @@ func ListLocalSnapshots(ctx context.Context, runner CommandRunner, volumes []str
 	for _, vol := range volumes {
 		out, err := runner(ctx, "tmutil", "listlocalsnapshots", vol)
 		if err != nil {
-			if errors.Is(err, exec.ErrNotFound) && succeeded == 0 {
+			if errors.Is(err, exec.ErrNotFound) && succeeded == 0 && len(volumeErrors) == 0 {
 				report.UnavailableReason = "tmutil_unavailable"
 				report.Detail = err.Error()
 				return report
@@ -122,7 +122,14 @@ func ListLocalSnapshots(ctx context.Context, runner CommandRunner, volumes []str
 }
 
 func formatVolumeError(vol string, out []byte, err error) string {
-	trimmed := strings.TrimSpace(string(out))
+	var exitErr *exec.ExitError
+	trimmed := ""
+	if errors.As(err, &exitErr) {
+		trimmed = strings.TrimSpace(string(exitErr.Stderr))
+	}
+	if trimmed == "" {
+		trimmed = strings.TrimSpace(string(out))
+	}
 	if trimmed != "" {
 		return fmt.Sprintf("%s: %v (%s)", vol, err, trimmed)
 	}
@@ -134,7 +141,7 @@ func parseSnapshotOutput(volume string, out []byte) []LocalSnapshot {
 	parsed := make([]LocalSnapshot, 0, len(lines))
 	for _, line := range lines {
 		name := strings.TrimSpace(line)
-		if name == "" || isHeaderLine(name) {
+		if name == "" || isHeaderLine(name) || !strings.HasPrefix(name, "com.apple.") {
 			continue
 		}
 		parsed = append(parsed, parseSnapshotName(volume, name))
@@ -143,7 +150,7 @@ func parseSnapshotOutput(volume string, out []byte) []LocalSnapshot {
 }
 
 func isHeaderLine(line string) bool {
-	return strings.HasPrefix(line, "Snapshots for disk ") && strings.HasSuffix(line, ":")
+	return strings.HasPrefix(line, "Snapshots for ") && strings.HasSuffix(line, ":")
 }
 
 func parseSnapshotName(volume, name string) LocalSnapshot {
