@@ -101,7 +101,8 @@ function buildShimScript(fixture, mode) {
         StageToQuarantine: async () => [],
         RestoreFromQuarantine: async () => ({}),
         PurgeQuarantine: async () => [],
-        RevealInFinder: async () => {}
+        RevealInFinder: async () => {},
+        ExportDiagnosticReport: async (req) => ({ saved: true, cancelled: false, path: "/Users/test/Desktop/diskledger-report.md", displayPath: "~/Desktop/diskledger-report.md", format: req?.format || "markdown", bytesWritten: 512 })
       }
     }
   };
