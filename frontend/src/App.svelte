@@ -924,8 +924,8 @@
         {progress}
         overviewCount={overviewObservations.length}
         dumpsCount={dumpsObservations.length}
-        {snapshotCount}
-        snapshotsOpen={snapshotsDrawerOpen}
+        snapshotCount={activeTab === "overview" ? snapshotCount : 0}
+        snapshotsOpen={activeTab === "overview" && snapshotsDrawerOpen}
         onStartScan={startFullScan}
         onStopScan={() => handleCancelScan(false)}
         onOpenSettings={() => handleSelectTab("settings")}
