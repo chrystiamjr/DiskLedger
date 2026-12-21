@@ -18,6 +18,10 @@ export function InspectRoot(arg1, arg2, arg3, arg4) {
   return window['go']['bridge']['App']['InspectRoot'](arg1, arg2, arg3, arg4);
 }
 
+export function ListLocalSnapshots() {
+  return window['go']['bridge']['App']['ListLocalSnapshots']();
+}
+
 export function ListQuarantine() {
   return window['go']['bridge']['App']['ListQuarantine']();
 }

@@ -85,6 +85,7 @@ function buildShimScript(fixture, mode) {
         SaveSettings: async (s) => s,
         ResetSettings: async () => settings,
         ListQuarantine: async () => fixture.quarantine || [],
+        ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
         StartFullScan: async () => {
           setTimeout(() => {
             for (const obs of fixture.observations || []) emit("scan:observation", obs);
