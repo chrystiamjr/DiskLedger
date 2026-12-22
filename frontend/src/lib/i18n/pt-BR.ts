@@ -210,6 +210,18 @@ export const ptBR: Record<MessageKey, string> = {
   "snapshots.copyThinCmdAria": "Copiar comando guiado de redução",
   "snapshots.checkedAt": "Verificado em {when}",
 
+  // Export Diagnostic Report
+  "export.button": "Exportar",
+  "export.buttonAria": "Exportar relatório de diagnóstico",
+  "export.menuAria": "Opções de formato de exportação",
+  "export.markdownTitle": "Markdown (.md)",
+  "export.markdownDesc": "Resumo legível com tabelas e orientações.",
+  "export.jsonTitle": "JSON (.json)",
+  "export.jsonDesc": "Relatório estruturado (esquema v1) com caminhos ocultados.",
+  "export.exporting": "Exportando…",
+  "export.toastSaved": "Relatório salvo em {path}",
+  "export.toastError": "Erro ao exportar relatório: {error}",
+
   // SettingsView
   "settings.title": "Configurações de Varredura",
   "settings.subtitlePrefix": "Salvas em",

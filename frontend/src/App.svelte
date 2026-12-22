@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
+    ExportDiagnosticReport,
     GetSettings,
     GetVolumeInfo,
     InspectRoot,
@@ -18,7 +19,7 @@
     StageToQuarantine,
     StartFullScan
   } from "../wailsjs/go/bridge/App";
-  import { config as wailsConfig } from "../wailsjs/go/models";
+  import { config as wailsConfig, report as wailsReport } from "../wailsjs/go/models";
   import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
   import Inspector from "./components/Inspector.svelte";
@@ -49,6 +50,7 @@
     Observation,
     ProgressEvent,
     QuarantineEntry,
+    ReportFormat,
     ScanDoneEvent,
     ScanMode,
     Settings,
@@ -99,6 +101,8 @@
   let snapshotsDrawerOpen = $state(false);
   let snapshotsReqId = 0;
 
+  let exportingReport = $state(false);
+
   let toastMessage = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -142,6 +146,10 @@
 
   let snapshotCount = $derived(
     snapshotsReport?.available ? snapshotsReport.snapshots.length : 0
+  );
+
+  let canExport = $derived(
+    hasScanned && (overviewObservations.length > 0 || dumpsObservations.length > 0)
   );
 
   function showToast(msg: string) {
@@ -230,6 +238,48 @@
     const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
     if (!selectedPath || !list.some((obs) => obs.path === selectedPath)) {
       selectedPath = list[0]?.path ?? null;
+    }
+  }
+
+  async function handleExportReport(format: ReportFormat) {
+    if (exportingReport || isScanning || !canExport) return;
+    exportingReport = true;
+    try {
+      const payload = {
+        format,
+        locale: resolvedLocale,
+        volume: volumeInfo ?? {
+          path: homeDir || "/",
+          totalBytes: 0,
+          usedBytes: 0,
+          availableBytes: 0
+        },
+        overview: overviewObservations,
+        dumps: dumpsObservations,
+        drillPath: drillStack.length > 0 ? drillStack[drillStack.length - 1] : "",
+        drillItems: drillStack.length > 0 ? inspectObservations : [],
+        snapshots: snapshotsReport ?? {
+          available: false,
+          unavailableReason: "",
+          snapshots: [],
+          guidedThinCommand: "",
+          checkedAtUnix: 0
+        },
+        quarantineCount: quarantineEntries.filter((entry) => entry.status === "staged").length,
+        quarantineBytes: stagedQuarantineBytes
+      };
+      const result = await ExportDiagnosticReport(wailsReport.ExportRequest.createFrom(payload));
+      if (result?.cancelled) {
+        return;
+      }
+      if (result?.saved) {
+        showToast(t("export.toastSaved", { path: result.displayPath || result.path || "" }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(t("export.toastError", { error: msg }));
+    } finally {
+      exportingReport = false;
     }
   }
 
@@ -952,6 +1002,8 @@
             minDisplayMiB={settings?.minDisplayMiB ?? 0}
             {snapshotCount}
             snapshotsOpen={snapshotsDrawerOpen}
+            {canExport}
+            exporting={exportingReport}
             onSelect={handleSelectObservation}
             onToggleCheck={handleToggleCheck}
             onClearChecks={handleClearChecks}
@@ -962,6 +1014,7 @@
             onToggleLargeFiles={handleToggleLargeFiles}
             onChangeMinFileMiB={handleChangeMinFileMiB}
             onToggleSnapshots={handleToggleSnapshots}
+            onExport={handleExportReport}
           />
         </section>
 

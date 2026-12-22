@@ -6,6 +6,10 @@ export function CancelScan() {
   return window['go']['bridge']['App']['CancelScan']();
 }
 
+export function ExportDiagnosticReport(arg1) {
+  return window['go']['bridge']['App']['ExportDiagnosticReport'](arg1);
+}
+
 export function GetSettings() {
   return window['go']['bridge']['App']['GetSettings']();
 }

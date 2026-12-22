@@ -118,8 +118,137 @@ export namespace quarantine {
 
 }
 
+export namespace report {
+
+	export class ExportRequest {
+	    format: string;
+	    locale: string;
+	    volume: scanner.VolumeInfo;
+	    overview: scanner.Observation[];
+	    dumps: scanner.Observation[];
+	    drillPath?: string;
+	    drillItems?: scanner.Observation[];
+	    snapshots: snapshots.Report;
+	    quarantineCount: number;
+	    quarantineBytes: number;
+	    generatedAtUnix?: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ExportRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.format = source["format"];
+	        this.locale = source["locale"];
+	        this.volume = this.convertValues(source["volume"], scanner.VolumeInfo);
+	        this.overview = this.convertValues(source["overview"], scanner.Observation);
+	        this.dumps = this.convertValues(source["dumps"], scanner.Observation);
+	        this.drillPath = source["drillPath"];
+	        this.drillItems = this.convertValues(source["drillItems"], scanner.Observation);
+	        this.snapshots = this.convertValues(source["snapshots"], snapshots.Report);
+	        this.quarantineCount = source["quarantineCount"];
+	        this.quarantineBytes = source["quarantineBytes"];
+	        this.generatedAtUnix = source["generatedAtUnix"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExportResult {
+	    saved: boolean;
+	    cancelled: boolean;
+	    path?: string;
+	    displayPath?: string;
+	    format: string;
+	    bytesWritten: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ExportResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.saved = source["saved"];
+	        this.cancelled = source["cancelled"];
+	        this.path = source["path"];
+	        this.displayPath = source["displayPath"];
+	        this.format = source["format"];
+	        this.bytesWritten = source["bytesWritten"];
+	    }
+	}
+
+}
+
 export namespace scanner {
-	
+
+	export class Observation {
+	    id: string;
+	    path: string;
+	    displayPath: string;
+	    kind: string;
+	    status: string;
+	    category: string;
+	    risk: string;
+	    reviewPriority: number;
+	    actionMode: string;
+	    eligible: boolean;
+	    hint: string;
+	    hintKey?: string;
+	    guidedCommand: string;
+	    detail: string;
+	    allocatedBytes?: number | null;
+	    logicalBytes?: number | null;
+	    hardLinks: number;
+	    app: string;
+	    modTimeUnix: number;
+	    canDrill: boolean;
+	    source?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Observation(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.path = source["path"];
+	        this.displayPath = source["displayPath"];
+	        this.kind = source["kind"];
+	        this.status = source["status"];
+	        this.category = source["category"];
+	        this.risk = source["risk"];
+	        this.reviewPriority = source["reviewPriority"];
+	        this.actionMode = source["actionMode"];
+	        this.eligible = source["eligible"];
+	        this.hint = source["hint"];
+	        this.hintKey = source["hintKey"];
+	        this.guidedCommand = source["guidedCommand"];
+	        this.detail = source["detail"];
+	        this.allocatedBytes = source["allocatedBytes"];
+	        this.logicalBytes = source["logicalBytes"];
+	        this.hardLinks = source["hardLinks"];
+	        this.app = source["app"];
+	        this.modTimeUnix = source["modTimeUnix"];
+	        this.canDrill = source["canDrill"];
+	        this.source = source["source"];
+	    }
+	}
 	export class VolumeInfo {
 	    path: string;
 	    totalBytes: number;
