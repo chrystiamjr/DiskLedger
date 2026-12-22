@@ -15,6 +15,7 @@ import (
 
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
+	"github.com/envolvosystems/heap-sweeper/internal/snapshots"
 )
 
 type recordedEvent struct {
@@ -891,5 +892,57 @@ func TestBridgeRevealInFinder(t *testing.T) {
 	}
 	if len(opened) != 2 || opened[1] != danglingLink {
 		t.Fatalf("expected reveal hook called with symlink %q, got %v", danglingLink, opened)
+	}
+}
+
+func TestApp_ListLocalSnapshots_UsesInjectedFn(t *testing.T) {
+	tmp := t.TempDir()
+	var gotCtx context.Context
+	expected := snapshots.Report{
+		Available: true,
+		Snapshots: []snapshots.LocalSnapshot{
+			{
+				Name:                "com.apple.TimeMachine.2026-12-20-101500.local",
+				Volume:              "/",
+				DateToken:           "2026-12-20-101500",
+				CreatedAtUnix:       1797761700,
+				Kind:                snapshots.KindTimeMachine,
+				GuidedDeleteCommand: "tmutil deletelocalsnapshots 2026-12-20-101500",
+			},
+			{
+				Name:   "com.apple.os.update-MSUPrepareUpdate",
+				Volume: "/System/Volumes/Data",
+				Kind:   snapshots.KindSystem,
+			},
+		},
+		GuidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1",
+		CheckedAtUnix:     1797762000,
+	}
+
+	app := NewAppWithOptions(Options{
+		HomeDir:  tmp,
+		StateDir: filepath.Join(tmp, "state"),
+		Emitter:  newFakeEmitter(),
+		ListSnapshotsFn: func(ctx context.Context) snapshots.Report {
+			gotCtx = ctx
+			return expected
+		},
+	})
+
+	report, err := app.ListLocalSnapshots()
+	if err != nil {
+		t.Fatalf("ListLocalSnapshots failed: %v", err)
+	}
+	if gotCtx == nil {
+		t.Fatalf("expected non-nil context passed to ListSnapshotsFn")
+	}
+	if !report.Available || len(report.Snapshots) != 2 {
+		t.Fatalf("expected available report with 2 snapshots, got %+v", report)
+	}
+	if report.Snapshots[0] != expected.Snapshots[0] || report.Snapshots[1] != expected.Snapshots[1] {
+		t.Fatalf("snapshots mismatch: got %+v, want %+v", report.Snapshots, expected.Snapshots)
+	}
+	if report.GuidedThinCommand != expected.GuidedThinCommand || report.CheckedAtUnix != expected.CheckedAtUnix {
+		t.Fatalf("report metadata mismatch: got %+v, want %+v", report, expected)
 	}
 }

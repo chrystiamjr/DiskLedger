@@ -15,9 +15,11 @@
     busyEntryId: string | null;
     purging: boolean;
     errorMessage: string | null;
+    snapshotCount: number;
     onRestore: (entryId: string) => void;
     onPurge: (entryIds: string[]) => Promise<void> | void;
     onDismissError: () => void;
+    onOpenSnapshots: () => void;
   }
 
   let {
@@ -27,9 +29,11 @@
     busyEntryId,
     purging,
     errorMessage,
+    snapshotCount,
     onRestore,
     onPurge,
-    onDismissError
+    onDismissError,
+    onOpenSnapshots
   }: Props = $props();
 
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
@@ -58,6 +62,22 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
+{#snippet snapshotCallout()}
+  {#if snapshotCount > 0}
+    <div class="q-snapshots">
+      <div class="callout warn q-snapshots-inner">
+        <div class="q-snapshots-text">
+          <strong>{t("quarantine.snapshotsCalloutTitle", { count: snapshotCount })}</strong>
+          <div class="q-snapshots-sub">{t("quarantine.snapshotsCalloutBody")}</div>
+        </div>
+        <button type="button" class="btn btn-subtle" onclick={onOpenSnapshots}>
+          {t("quarantine.snapshotsViewBtn")}
+        </button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 <section class="quarantine-wrap" aria-label={t("quarantine.aria")}>
   {#if errorMessage}
     <div class="q-error" role="alert">
@@ -71,6 +91,7 @@
   {/if}
 
   {#if entries.length === 0}
+    {@render snapshotCallout()}
     <div class="q-empty">
       <p class="q-empty-title">{t("quarantine.emptyTitle")}</p>
       <p class="q-empty-sub">{t("quarantine.emptySub")}</p>
@@ -93,6 +114,8 @@
         {t("quarantine.btnFreeSpace")}
       </button>
     </div>
+
+    {@render snapshotCallout()}
 
     <div class="q-rows">
       {#each entries as entry (entry.id)}
@@ -236,6 +259,31 @@
   .q-banner-sub {
     margin-top: 2px;
     font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .q-snapshots {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-subtle);
+    flex-shrink: 0;
+  }
+
+  .q-snapshots-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .q-snapshots-text {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .q-snapshots-sub {
+    margin-top: 2px;
     color: var(--text-secondary);
   }
 

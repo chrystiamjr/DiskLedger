@@ -30,6 +30,8 @@
     includeLargeFiles: boolean;
     minFileMiB: number;
     minDisplayMiB: number;
+    snapshotCount: number;
+    snapshotsOpen: boolean;
     onSelect: (obs: Observation) => void;
     onToggleCheck: (path: string, checked: boolean) => void;
     onClearChecks: () => void;
@@ -39,6 +41,7 @@
     onBulkStage: (paths: string[]) => void;
     onToggleLargeFiles: (enabled: boolean) => void;
     onChangeMinFileMiB: (mib: number) => void;
+    onToggleSnapshots: () => void;
   }
 
   let {
@@ -56,6 +59,8 @@
     includeLargeFiles,
     minFileMiB,
     minDisplayMiB,
+    snapshotCount,
+    snapshotsOpen,
     onSelect,
     onToggleCheck,
     onClearChecks,
@@ -64,7 +69,8 @@
     onRetry,
     onBulkStage,
     onToggleLargeFiles,
-    onChangeMinFileMiB
+    onChangeMinFileMiB,
+    onToggleSnapshots
   }: Props = $props();
 
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
@@ -276,6 +282,20 @@
           </button>
         {/if}
       </span>
+
+      {#if mode === "overview"}
+        <button
+          type="button"
+          class="snapshot-pill"
+          class:has-snapshots={snapshotCount > 0}
+          class:active={snapshotsOpen}
+          aria-expanded={snapshotsOpen}
+          aria-label={t("snapshots.pillAria", { count: snapshotCount })}
+          onclick={onToggleSnapshots}
+        >
+          {t("snapshots.pillLabel", { count: snapshotCount })}
+        </button>
+      {/if}
 
       <div class="legend-anchor" bind:this={legendAnchorEl}>
         <button
@@ -590,6 +610,40 @@
 
   .meta-text {
     white-space: nowrap;
+  }
+
+  .snapshot-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .snapshot-pill:hover {
+    color: var(--text-primary);
+    background: var(--row-hover);
+  }
+
+  .snapshot-pill.has-snapshots {
+    color: var(--warn);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  .snapshot-pill.has-snapshots:hover {
+    filter: brightness(0.97);
+  }
+
+  .snapshot-pill.active {
+    box-shadow: inset 0 0 0 1px currentColor;
   }
 
   .legend-anchor {

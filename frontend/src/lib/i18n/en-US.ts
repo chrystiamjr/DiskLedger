@@ -171,6 +171,40 @@ export const enUS = {
   "quarantine.btnCancel": "Cancel",
   "quarantine.btnPurging": "Deleting…",
   "quarantine.btnPurgeConfirm": "Delete permanently",
+  "quarantine.snapshotsCalloutTitle": "{count} APFS local snapshot(s) active",
+  "quarantine.snapshotsCalloutBody":
+    "Local snapshots can keep purged files allocated as purgeable space until macOS rotates or thins them.",
+  "quarantine.snapshotsViewBtn": "View Snapshots",
+
+  // APFS Local Snapshots Drawer
+  "snapshots.pillLabel": "APFS Snapshots · {count}",
+  "snapshots.pillAria": "Toggle APFS local snapshots panel ({count} found)",
+  "snapshots.aria": "APFS local snapshots",
+  "snapshots.title": "APFS Local Snapshots",
+  "snapshots.subtitle":
+    "Read-only view of local snapshots that can retain purgeable space after deletion.",
+  "snapshots.btnRefresh": "Refresh",
+  "snapshots.btnRefreshing": "Refreshing…",
+  "snapshots.btnClose": "Close",
+  "snapshots.loading": "Checking local snapshots via tmutil…",
+  "snapshots.unavailableTmutilTitle": "tmutil is not available",
+  "snapshots.unavailableTmutilBody":
+    "APFS local snapshot inspection requires macOS tmutil, which could not be found on this system.",
+  "snapshots.unavailableQueryTitle": "Could not query local snapshots",
+  "snapshots.unavailableQueryBody":
+    "tmutil returned an error while listing local snapshots on the checked volumes.",
+  "snapshots.emptyTitle": "No local snapshots found",
+  "snapshots.emptyBody":
+    "No APFS local snapshots are currently retaining purgeable space on the checked volumes.",
+  "snapshots.kindTimeMachine": "Time Machine",
+  "snapshots.kindSystem": "macOS managed",
+  "snapshots.volumeLabel": "Volume {volume}",
+  "snapshots.copyDeleteCmd": "Copy command",
+  "snapshots.copyDeleteCmdAria": "Copy delete command for {name}",
+  "snapshots.thinLabel": "Guided thin command (read-only suggestion — run manually in Terminal)",
+  "snapshots.copyThinCmd": "Copy command",
+  "snapshots.copyThinCmdAria": "Copy guided thin command",
+  "snapshots.checkedAt": "Checked {when}",
 
   // SettingsView
   "settings.title": "Scan Settings",

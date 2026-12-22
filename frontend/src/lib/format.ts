@@ -239,6 +239,19 @@ export function formatStagedAt(
   }
 }
 
+export function formatSnapshotDate(unixSeconds: number, locale: Locale = "pt-BR"): string {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) {
+    return "";
+  }
+  return new Intl.DateTimeFormat(locale, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(unixSeconds * 1000));
+}
+
 export function formatElapsed(ms: number, locale: Locale = "pt-BR"): string {
   if (!Number.isFinite(ms) || ms < 0) return "0 ms";
   if (ms < 1000) return `${Math.round(ms)} ms`;

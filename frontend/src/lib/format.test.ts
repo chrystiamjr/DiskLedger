@@ -20,6 +20,7 @@ import {
   formatActionModeLabel,
   formatStatusShort,
   formatStagedAt,
+  formatSnapshotDate,
   formatObservationHint,
   isCriticalProtected,
   getCriticalWarning
@@ -404,5 +405,38 @@ describe("label and timestamp formatters", () => {
       formatObservationHint({ hint: "Fallback", hintKey: "hint.gradle_caches" }, "en-US")
     ).toBe("Inspect build and dependency caches");
     expect(formatObservationHint({ hint: "Custom hint" }, "en-US")).toBe("Custom hint");
+  });
+});
+
+describe("formatSnapshotDate", () => {
+  it("returns empty string for zero, negative, or non-finite timestamps", () => {
+    expect(formatSnapshotDate(0, "en-US")).toBe("");
+    expect(formatSnapshotDate(0, "pt-BR")).toBe("");
+    expect(formatSnapshotDate(-100, "en-US")).toBe("");
+    expect(formatSnapshotDate(Number.NaN, "pt-BR")).toBe("");
+  });
+
+  it("formats valid unix timestamps in en-US and pt-BR", () => {
+    const unix = Math.floor(Date.UTC(2026, 11, 18, 15, 30, 0) / 1000);
+    const expectedEn = new Intl.DateTimeFormat("en-US", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(new Date(unix * 1000));
+    const expectedPt = new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(new Date(unix * 1000));
+
+    expect(formatSnapshotDate(unix, "en-US")).toBe(expectedEn);
+    expect(formatSnapshotDate(unix, "pt-BR")).toBe(expectedPt);
+    expect(formatSnapshotDate(unix)).toBe(expectedPt);
+    expect(formatSnapshotDate(unix, "en-US")).toContain("2026");
+    expect(formatSnapshotDate(unix, "pt-BR")).toContain("2026");
   });
 });

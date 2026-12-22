@@ -17,6 +17,7 @@ import (
 	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
+	"github.com/envolvosystems/heap-sweeper/internal/snapshots"
 )
 
 // Event names emitted from Go to the Wails frontend.
@@ -63,15 +64,16 @@ type ScanDoneEvent struct {
 
 // Options configures a bridge App instance for production or headless testing.
 type Options struct {
-	HomeDir        string
-	StateDir       string
-	ConfigPath     string
-	SettingsPath   string
-	VolumePath     string
-	Emitter        Emitter
-	DefaultRootsFn func(homeDir string) []string
-	RevealFn       func(path string) error
-	SelectDirFn    func(title string) (string, error)
+	HomeDir         string
+	StateDir        string
+	ConfigPath      string
+	SettingsPath    string
+	VolumePath      string
+	Emitter         Emitter
+	DefaultRootsFn  func(homeDir string) []string
+	RevealFn        func(path string) error
+	SelectDirFn     func(title string) (string, error)
+	ListSnapshotsFn func(ctx context.Context) snapshots.Report
 }
 
 // App exposes DiskLedger's scanning, settings, quarantine, and system inspection operations
@@ -87,16 +89,17 @@ type App struct {
 	activeSuppressed *atomic.Bool
 	scanSeq          uint64
 
-	homeDir        string
-	stateDir       string
-	configPath     string
-	settingsPath   string
-	volumePath     string
-	quarantine     *quarantine.Manager
-	defaultRootsFn func(homeDir string) []string
-	customRootsFn  bool
-	revealFn       func(path string) error
-	selectDirFn    func(title string) (string, error)
+	homeDir         string
+	stateDir        string
+	configPath      string
+	settingsPath    string
+	volumePath      string
+	quarantine      *quarantine.Manager
+	defaultRootsFn  func(homeDir string) []string
+	customRootsFn   bool
+	revealFn        func(path string) error
+	selectDirFn     func(title string) (string, error)
+	listSnapshotsFn func(ctx context.Context) snapshots.Report
 }
 
 // NewApp constructs an App using standard macOS/XDG home, config, and state directories.
@@ -174,17 +177,18 @@ func NewAppWithOptions(opts Options) *App {
 	}
 
 	return &App{
-		emitter:        opts.Emitter,
-		homeDir:        homeDir,
-		stateDir:       stateDir,
-		configPath:     configPath,
-		settingsPath:   settingsPath,
-		volumePath:     volumePath,
-		quarantine:     quarantine.NewManager(stateDir, homeDir),
-		defaultRootsFn: defaultRootsFn,
-		customRootsFn:  customRootsFn,
-		revealFn:       revealFn,
-		selectDirFn:    opts.SelectDirFn,
+		emitter:         opts.Emitter,
+		homeDir:         homeDir,
+		stateDir:        stateDir,
+		configPath:      configPath,
+		settingsPath:    settingsPath,
+		volumePath:      volumePath,
+		quarantine:      quarantine.NewManager(stateDir, homeDir),
+		defaultRootsFn:  defaultRootsFn,
+		customRootsFn:   customRootsFn,
+		revealFn:        revealFn,
+		selectDirFn:     opts.SelectDirFn,
+		listSnapshotsFn: opts.ListSnapshotsFn,
 	}
 }
 
@@ -645,6 +649,21 @@ func (a *App) ScanDumps() error {
 		}, excludedPaths...)
 		return len(obs), err
 	})
+}
+
+// ListLocalSnapshots performs a read-only query of APFS local snapshots via tmutil.
+// Unavailability is modeled inside the returned Report rather than as a Go error.
+func (a *App) ListLocalSnapshots() (snapshots.Report, error) {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if a.listSnapshotsFn != nil {
+		return a.listSnapshotsFn(ctx), nil
+	}
+	return snapshots.ListLocalSnapshots(ctx, nil, snapshots.DefaultVolumes()), nil
 }
 
 // ListQuarantine returns all currently staged or missing quarantine entries.

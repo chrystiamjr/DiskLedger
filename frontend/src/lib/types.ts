@@ -126,3 +126,23 @@ export type ActiveTab = "overview" | "dumps" | "quarantine" | "settings";
 export type ScanMode = "full" | "overview" | "inspect" | "retry" | "dumps";
 
 export type ThemeMode = "light" | "dark";
+
+export type SnapshotKind = "timemachine" | "system";
+
+export interface LocalSnapshot {
+  name: string;
+  volume: string;
+  dateToken?: string;
+  createdAtUnix?: number;
+  kind: SnapshotKind;
+  guidedDeleteCommand?: string;
+}
+
+export interface SnapshotReport {
+  available: boolean;
+  unavailableReason?: string;
+  detail?: string;
+  snapshots: LocalSnapshot[];
+  guidedThinCommand: string;
+  checkedAtUnix: number;
+}
