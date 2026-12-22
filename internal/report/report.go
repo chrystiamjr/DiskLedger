@@ -450,7 +450,7 @@ func labelsFor(locale string) mdLabels {
 			colVolume:           "Volume",
 			colKind:             "Tipo",
 			colCreated:          "Criado em",
-			colGuidedCmd:        "Comando guiado",
+			colGuidedCmd:        "Comando guiado", //nolint:misspell // Portuguese word
 			attentionHeading:    "Atenção / Permissões / Timeouts",
 			noAttention:         "Nenhum aviso ou problema de acesso.",
 			dumpsHeading:        "Dumps Detectados",
@@ -462,7 +462,7 @@ func labelsFor(locale string) mdLabels {
 			snapshotsReason:     "Motivo",
 			snapshotsCount:      "Quantidade",
 			snapshotsEmpty:      "Nenhum snapshot local encontrado.",
-			snapshotsThinCmd:    "Comando guiado para redução",
+			snapshotsThinCmd:    "Comando guiado para redução", //nolint:misspell // Portuguese word
 			quarantineHeading:   "Resumo da Quarentena",
 			quarantineItems:     "Itens",
 			quarantineTotalSize: "Tamanho total",
