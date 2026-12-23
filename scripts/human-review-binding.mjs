@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { activeHumanDecision } from "./human-review-policy.mjs";
+import { activeHumanDecision, isBareApproveCommand } from "./human-review-policy.mjs";
 
+const COMMIT_CLOCK_SKEW_MS = 5_000;
 const recordPrefix = (config, pull) => `diskledger-review-binding:${config.repository}:${pull.number}:`;
 
 export async function readReviewBindings(api, config, pull) {
@@ -43,14 +44,14 @@ export async function readReviewBindings(api, config, pull) {
 }
 
 export async function readHumanDecision(api, config, pull, comments) {
-  const needsBindings = comments.some((c) => c?.body?.trim() === "/reviewed");
+  const needsBindings = comments.some((c) => isBareApproveCommand(c?.body));
   const bindings = needsBindings ? await readReviewBindings(api, config, pull) : [];
   return activeHumanDecision(comments, pull.head.sha, config.humanReviewers, bindings);
 }
 
 export async function captureReviewBinding(api, config, pull, event) {
   const source = event?.comment;
-  if (event?.action !== "created" || !event?.issue?.pull_request || source?.body?.trim() !== "/reviewed") {
+  if (event?.action !== "created" || !event?.issue?.pull_request || !isBareApproveCommand(source?.body)) {
     return false;
   }
   if (!Number.isSafeInteger(source.id) || source.id < 1) {
@@ -65,7 +66,8 @@ export async function captureReviewBinding(api, config, pull, event) {
     return false;
   }
   if (
-    comment.body?.trim() !== "/reviewed" ||
+    !isBareApproveCommand(comment.body) ||
+    comment.body !== source.body ||
     comment.created_at !== source.created_at ||
     comment.updated_at !== source.updated_at
   ) {
@@ -98,9 +100,16 @@ export async function captureReviewBinding(api, config, pull, event) {
   if (fresh.base?.repo?.full_name !== config.repository || !allowedTargets.has(fresh.base?.ref)) {
     return false;
   }
-  const prUpdated = Date.parse(fresh.updated_at);
+
+  const headCommit = await api.getCommit(config.repository, pull.head.sha);
+  const committerDate = Date.parse(headCommit?.commit?.committer?.date ?? "");
   const commentCreated = Date.parse(comment.created_at);
-  if (!Number.isFinite(prUpdated) || !Number.isFinite(commentCreated) || prUpdated > commentCreated) {
+  if (
+    headCommit?.sha !== pull.head.sha ||
+    !Number.isFinite(committerDate) ||
+    !Number.isFinite(commentCreated) ||
+    committerDate > commentCreated + COMMIT_CLOCK_SKEW_MS
+  ) {
     return false;
   }
 
