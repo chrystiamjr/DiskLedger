@@ -21,6 +21,7 @@ flowchart LR
 ## 2. Weekly & On-Demand Promotion (`Promote Control Room`)
 
 - **Scheduled:** runs automatically every **Friday at 16:00 BRT (`0 19 * * 5` UTC)** via [`.github/workflows/promote-control-room.yml`](../../.github/workflows/promote-control-room.yml).
+- **Auto-sync while open:** whenever a PR merges into `control-room`, if a promotion PR (`release/control-room` → `main`) is **already open**, the workflow automatically refreshes the branch, `CHANGELOG.md`, and PR summary (without opening a new PR mid-week or spamming priority ping comments).
 - **Manual:** can be triggered anytime via **Actions → Promote Control Room → Run workflow** (with optional SemVer override: `auto`, `patch`, `minor`, `major`).
 - If `origin/main..origin/control-room` has no new commits, the workflow exits cleanly without opening an empty PR.
 - Otherwise, it:
