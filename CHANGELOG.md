@@ -4,6 +4,28 @@ All notable changes to **DiskLedger** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-25
+
+### Features
+- **report:** add Export popover menu, toast feedback, and i18n (`367842e`)
+- **bridge:** expose ExportDiagnosticReport with native SaveFileDialog (`0c387d4`)
+- **report:** add redacted JSON v1 and localized Markdown report builder (`01f3dcb`)
+- **snapshots:** add APFS local snapshots drawer, quarantine callout, and i18n (`92781af`)
+- **bridge:** expose ListLocalSnapshots binding for Wails frontend (`0afa930`)
+- **snapshots:** add read-only APFS local snapshots parser and runner (`35cff9d`)
+- **i18n:** add en-US and pt-BR localization with parity gate and promote reminder (`c8c3aee`)
+
+### Fixes
+- **report:** silence misspell false positive on Portuguese label (`7db03bb`)
+- **report:** guard Markdown thin command, pending snapshot fallback, and DisplayPath test (`98735a1`)
+- **report:** include not_scanned in attention and handle Fprintf errcheck (`ca5a2f8`)
+- **snapshots:** pass context.Background instead of nil in test (`6b5ef34`)
+- **snapshots:** harden tmutil parsing, ScanHub overflow, a11y, and whitespace (`c9123c7`)
+- **snapshots:** hide ScanHub snapshot pill on pre-scan dumps tab (`640b823`)
+
+### CI & Tooling
+- **release-train:** auto-sync open promotion PR on push to control-room (`d6d89b4`)
+
 ## [0.1.0] - 2026-12-16
 
 ### Features
