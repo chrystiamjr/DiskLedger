@@ -2,9 +2,11 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
+    ExportDiagnosticReport,
     GetSettings,
     GetVolumeInfo,
     InspectRoot,
+    ListLocalSnapshots,
     ListQuarantine,
     PurgeQuarantine,
     ResetSettings,
@@ -17,13 +19,14 @@
     StageToQuarantine,
     StartFullScan
   } from "../wailsjs/go/bridge/App";
-  import { config as wailsConfig } from "../wailsjs/go/models";
+  import { config as wailsConfig, report as wailsReport } from "../wailsjs/go/models";
   import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
   import Inspector from "./components/Inspector.svelte";
   import QuarantineView from "./components/QuarantineView.svelte";
   import ScanHub from "./components/ScanHub.svelte";
   import SettingsView from "./components/SettingsView.svelte";
+  import SnapshotsDrawer from "./components/SnapshotsDrawer.svelte";
   import Topbar from "./components/Topbar.svelte";
   import {
     formatQuarantineError,
@@ -39,14 +42,19 @@
     shouldCancelOnNavigateOverview,
     type RetryOrigin
   } from "./lib/scanState";
+  import { resolveLocale, translate, type MessageKey } from "./lib/i18n";
   import type {
     ActiveTab,
+    LanguagePreference,
+    Locale,
     Observation,
     ProgressEvent,
     QuarantineEntry,
+    ReportFormat,
     ScanDoneEvent,
     ScanMode,
     Settings,
+    SnapshotReport,
     ThemeMode,
     VolumeInfo
   } from "./lib/types";
@@ -88,15 +96,36 @@
   let purging = $state(false);
   let quarantineError = $state<string | null>(null);
 
+  let snapshotsReport = $state<SnapshotReport | null>(null);
+  let snapshotsLoading = $state(false);
+  let snapshotsDrawerOpen = $state(false);
+  let snapshotsReqId = 0;
+
+  let exportingReport = $state(false);
+
   let toastMessage = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   let themeOverride = $state<ThemeMode | null>(null);
   let systemPrefersDark = $state(false);
+  let previewLanguage = $state<LanguagePreference | null>(null);
 
   let resolvedTheme = $derived<ThemeMode>(
     themeOverride ?? (systemPrefersDark ? "dark" : "light")
   );
+
+  let resolvedLocale = $derived<Locale>(
+    resolveLocale(previewLanguage ?? settings?.language ?? "auto")
+  );
+
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(resolvedLocale, key, params);
+
+  $effect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = resolvedLocale;
+    }
+  });
 
   let visibleObservations = $derived.by(() => {
     if (activeTab === "dumps") return dumpsObservations;
@@ -113,6 +142,14 @@
     quarantineEntries
       .filter((entry) => entry.status === "staged")
       .reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
+  );
+
+  let snapshotCount = $derived(
+    snapshotsReport?.available ? snapshotsReport.snapshots.length : 0
+  );
+
+  let canExport = $derived(
+    hasScanned && (overviewObservations.length > 0 || dumpsObservations.length > 0)
   );
 
   function showToast(msg: string) {
@@ -156,7 +193,93 @@
       const list = await ListQuarantine();
       quarantineEntries = Array.isArray(list) ? list : [];
     } catch (err) {
-      quarantineError = formatQuarantineError(err);
+      quarantineError = formatQuarantineError(err, resolvedLocale);
+    }
+  }
+
+  async function refreshSnapshots() {
+    const reqId = ++snapshotsReqId;
+    snapshotsLoading = true;
+    try {
+      const raw = await ListLocalSnapshots();
+      if (reqId !== snapshotsReqId) return;
+      snapshotsReport = {
+        available: Boolean(raw?.available),
+        unavailableReason: raw?.unavailableReason,
+        detail: raw?.detail,
+        snapshots: Array.isArray(raw?.snapshots) ? (raw.snapshots as SnapshotReport["snapshots"]) : [],
+        guidedThinCommand: raw?.guidedThinCommand ?? "",
+        checkedAtUnix: raw?.checkedAtUnix ?? 0
+      };
+    } catch (err) {
+      if (reqId !== snapshotsReqId) return;
+      snapshotsReport = {
+        available: false,
+        unavailableReason: "query_failed",
+        detail: err instanceof Error ? err.message : String(err),
+        snapshots: [],
+        guidedThinCommand: "",
+        checkedAtUnix: Math.floor(Date.now() / 1000)
+      };
+    } finally {
+      if (reqId === snapshotsReqId) {
+        snapshotsLoading = false;
+      }
+    }
+  }
+
+  function handleToggleSnapshots() {
+    snapshotsDrawerOpen = !snapshotsDrawerOpen;
+  }
+
+  function handleOpenSnapshotsFromQuarantine() {
+    activeTab = "overview";
+    snapshotsDrawerOpen = true;
+    const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
+    if (!selectedPath || !list.some((obs) => obs.path === selectedPath)) {
+      selectedPath = list[0]?.path ?? null;
+    }
+  }
+
+  async function handleExportReport(format: ReportFormat) {
+    if (exportingReport || isScanning || !canExport) return;
+    exportingReport = true;
+    try {
+      const payload = {
+        format,
+        locale: resolvedLocale,
+        volume: volumeInfo ?? {
+          path: homeDir || "/",
+          totalBytes: 0,
+          usedBytes: 0,
+          availableBytes: 0
+        },
+        overview: overviewObservations,
+        dumps: dumpsObservations,
+        drillPath: drillStack.length > 0 ? drillStack[drillStack.length - 1] : "",
+        drillItems: drillStack.length > 0 ? inspectObservations : [],
+        snapshots: snapshotsReport ?? {
+          available: false,
+          unavailableReason: "",
+          snapshots: [],
+          guidedThinCommand: "",
+          checkedAtUnix: 0
+        },
+        quarantineCount: quarantineEntries.filter((entry) => entry.status === "staged").length,
+        quarantineBytes: stagedQuarantineBytes
+      };
+      const result = await ExportDiagnosticReport(wailsReport.ExportRequest.createFrom(payload));
+      if (result?.cancelled) {
+        return;
+      }
+      if (result?.saved) {
+        showToast(t("export.toastSaved", { path: result.displayPath || result.path || "" }));
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(t("export.toastError", { error: msg }));
+    } finally {
+      exportingReport = false;
     }
   }
 
@@ -179,12 +302,15 @@
     try {
       const saved = await SaveSettings(wailsConfig.Settings.createFrom(next));
       settings = saved as unknown as Settings;
+      previewLanguage = null;
       includeLargeFiles = saved.includeLargeFilesByDefault;
       minFileMiB = saved.largeFileMiB || 100;
+      const savedLocale = resolveLocale(saved.language);
       showToast(
-        hasScanned
-          ? "Configurações salvas — clique em Nova varredura para aplicar"
-          : "Configurações salvas"
+        translate(
+          savedLocale,
+          hasScanned ? "toast.settingsSavedRescan" : "toast.settingsSaved"
+        )
       );
       activeTab = "overview";
     } catch (err) {
@@ -200,9 +326,10 @@
     try {
       const reset = await ResetSettings();
       settings = reset as unknown as Settings;
+      previewLanguage = null;
       includeLargeFiles = reset.includeLargeFilesByDefault;
       minFileMiB = reset.largeFileMiB || 100;
-      showToast("Configurações restauradas para o padrão");
+      showToast(translate(resolveLocale(reset.language), "toast.settingsReset"));
     } catch (err) {
       settingsError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -212,10 +339,12 @@
 
   async function handleSelectDirectory(): Promise<string> {
     try {
-      const chosen = await SelectDirectory("Selecionar pasta para varredura");
+      const chosen = await SelectDirectory(t("toast.selectDirTitle"));
       return chosen ?? "";
     } catch (err) {
-      showToast(`Erro ao selecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.selectDirError", { error: err instanceof Error ? err.message : String(err) })
+      );
       return "";
     }
   }
@@ -279,7 +408,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao iniciar varredura: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.scanStartError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -331,7 +462,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao inspecionar pasta: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.inspectError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -368,7 +501,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao procurar dumps: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.dumpsError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -401,7 +536,9 @@
         retryingPath = prevRetryingPath;
         retryOrigin = prevRetryOrigin;
       }
-      showToast(`Erro ao retomar área: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.retryError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -416,6 +553,10 @@
 
   function handleSelectTab(tab: ActiveTab) {
     if (tab === activeTab) return;
+    if (activeTab === "settings" && tab !== "settings") {
+      // Revert unsaved language preview when navigating away from Settings.
+      previewLanguage = null;
+    }
     activeTab = tab;
     checkedPaths = new Set();
 
@@ -440,7 +581,7 @@
     void refreshVolumeInfo();
     if (activeTab === "quarantine") {
       void refreshQuarantine();
-      showToast("Quarentena atualizada");
+      showToast(t("toast.quarantineRefreshed"));
       return;
     }
     if (activeTab === "dumps") {
@@ -497,7 +638,7 @@
     const { next, deselected } = toggleNonOverlappingPath(checkedPaths, path, checked);
     checkedPaths = next;
     if (deselected.length > 0) {
-      showToast("Seleção sobreposta ajustada para evitar contagem duplicada");
+      showToast(t("toast.overlapAdjusted"));
     }
   }
 
@@ -522,11 +663,11 @@
         if (selectedPath && stagedSet.has(selectedPath)) {
           selectedPath = visibleObservations[0]?.path ?? null;
         }
-        showToast(`${staged.length} item(ns) movido(s) para Quarentena (reversível)`);
+        showToast(t("toast.stagedCount", { count: staged.length }));
         await refreshQuarantine();
       }
     } catch (err) {
-      showToast(formatQuarantineError(err));
+      showToast(formatQuarantineError(err, resolvedLocale));
     } finally {
       stagingBusy = false;
     }
@@ -542,7 +683,7 @@
     try {
       const ok = await ClipboardSetText(command);
       if (ok) {
-        showToast("Comando copiado para a área de transferência");
+        showToast(t("toast.commandCopied"));
         return;
       }
     } catch {
@@ -550,9 +691,9 @@
     }
     try {
       await navigator.clipboard.writeText(command);
-      showToast("Comando copiado para a área de transferência");
+      showToast(t("toast.commandCopied"));
     } catch {
-      showToast("Não foi possível copiar o comando automaticamente");
+      showToast(t("toast.commandCopyFailed"));
     }
   }
 
@@ -560,7 +701,9 @@
     try {
       await RevealInFinder(path);
     } catch (err) {
-      showToast(`Não foi possível abrir no Finder: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(
+        t("toast.revealError", { error: err instanceof Error ? err.message : String(err) })
+      );
     }
   }
 
@@ -569,10 +712,10 @@
     quarantineError = null;
     try {
       const restored = await RestoreFromQuarantine(entryId);
-      showToast(`Restaurado para ${shortenHomePath(restored.originalPath, homeDir)}`);
+      showToast(t("toast.restoredTo", { path: shortenHomePath(restored.originalPath, homeDir) }));
       await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
     } catch (err) {
-      const msg = formatQuarantineError(err);
+      const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;
       showToast(msg);
     } finally {
@@ -586,10 +729,11 @@
     quarantineError = null;
     try {
       const purged = await PurgeQuarantine(entryIds);
-      showToast(`${purged.length} item(ns) apagado(s) definitivamente · audit log atualizado`);
+      showToast(t("toast.purgedCount", { count: purged.length }));
+      void refreshSnapshots();
       await Promise.all([refreshQuarantine(), refreshVolumeInfo()]);
     } catch (err) {
-      const msg = formatQuarantineError(err);
+      const msg = formatQuarantineError(err, resolvedLocale);
       quarantineError = msg;
       showToast(msg);
     } finally {
@@ -712,12 +856,13 @@
           }
 
           if (ev?.error) {
-            showToast(`Varredura encerrada com erro: ${ev.error}`);
+            showToast(t("toast.scanEndedError", { error: ev.error }));
           } else if (ev?.cancelled && wasUserCancelled) {
-            showToast("Varredura interrompida");
+            showToast(t("toast.scanStopped"));
           } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
-            showToast(`Área retomada: ${shortenHomePath(ev.root, homeDir)}`);
+            showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
           }
+          void refreshSnapshots();
         })
       );
 
@@ -730,6 +875,7 @@
 
     void refreshVolumeInfo();
     void refreshQuarantine();
+    void refreshSnapshots();
     void loadSettings();
 
     return () => {
@@ -748,6 +894,7 @@
 
 <div class="app-window">
   <Topbar
+    locale={resolvedLocale}
     {activeTab}
     {volumeInfo}
     quarantineCount={quarantineEntries.length}
@@ -763,18 +910,22 @@
 
   {#if activeTab === "quarantine"}
     <QuarantineView
+      locale={resolvedLocale}
       entries={quarantineEntries}
       {homeDir}
       busyEntryId={busyRestoreId}
       {purging}
       errorMessage={quarantineError}
+      {snapshotCount}
       onRestore={handleRestore}
       onPurge={handlePurge}
       onDismissError={() => (quarantineError = null)}
+      onOpenSnapshots={handleOpenSnapshotsFromQuarantine}
     />
   {:else if activeTab === "settings"}
     {#if settings}
       <SettingsView
+        locale={resolvedLocale}
         {settings}
         {homeDir}
         saving={savingSettings}
@@ -782,14 +933,15 @@
         onSave={handleSaveSettings}
         onReset={handleResetSettings}
         onSelectDirectory={handleSelectDirectory}
+        onPreviewLanguage={(pref) => (previewLanguage = pref)}
       />
     {:else}
       <section class="settings-fallback">
-        <h2>Não foi possível carregar as configurações</h2>
+        <h2>{t("settings.fallbackTitle")}</h2>
         {#if settingsError}
           <p class="fallback-err">{settingsError}</p>
         {:else}
-          <p class="fallback-sub">Carregando preferências…</p>
+          <p class="fallback-sub">{t("settings.fallbackLoading")}</p>
         {/if}
         <button
           type="button"
@@ -797,63 +949,88 @@
           disabled={savingSettings}
           onclick={handleResetSettings}
         >
-          {savingSettings ? "Restaurando…" : "Restaurar padrões"}
+          {savingSettings ? t("settings.btnRestoring") : t("settings.btnReset")}
         </button>
       </section>
     {/if}
-  {:else if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
-    <ScanHub
-      mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
-      {volumeInfo}
-      {settings}
-      {homeDir}
-      {progress}
-      overviewCount={overviewObservations.length}
-      dumpsCount={dumpsObservations.length}
-      onStartScan={startFullScan}
-      onStopScan={() => handleCancelScan(false)}
-      onOpenSettings={() => handleSelectTab("settings")}
-    />
   {:else}
-    <main class="split">
-      <section class="list-pane">
-        <AreaList
-          mode={activeTab === "dumps" ? "dumps" : "overview"}
-          observations={visibleObservations}
-          drillStack={activeTab === "overview" ? drillStack : []}
-          {homeDir}
-          {selectedPath}
-          {checkedPaths}
-          {isScanning}
-          {progress}
+    {#if snapshotsDrawerOpen && activeTab === "overview"}
+      <SnapshotsDrawer
+        locale={resolvedLocale}
+        report={snapshotsReport}
+        loading={snapshotsLoading}
+        onRefresh={refreshSnapshots}
+        onClose={() => (snapshotsDrawerOpen = false)}
+        onCopyCommand={handleCopyCommand}
+      />
+    {/if}
+
+    {#if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
+      <ScanHub
+        locale={resolvedLocale}
+        mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
+        {volumeInfo}
+        {settings}
+        {homeDir}
+        {progress}
+        overviewCount={overviewObservations.length}
+        dumpsCount={dumpsObservations.length}
+        snapshotCount={activeTab === "overview" ? snapshotCount : 0}
+        snapshotsOpen={activeTab === "overview" && snapshotsDrawerOpen}
+        onStartScan={startFullScan}
+        onStopScan={() => handleCancelScan(false)}
+        onOpenSettings={() => handleSelectTab("settings")}
+        onToggleSnapshots={handleToggleSnapshots}
+      />
+    {:else}
+      <main class="split">
+        <section class="list-pane">
+          <AreaList
+            locale={resolvedLocale}
+            mode={activeTab === "dumps" ? "dumps" : "overview"}
+            observations={visibleObservations}
+            drillStack={activeTab === "overview" ? drillStack : []}
+            {homeDir}
+            {selectedPath}
+            {checkedPaths}
+            {isScanning}
+            {progress}
+            {retryingPath}
+            {stagingBusy}
+            {includeLargeFiles}
+            {minFileMiB}
+            minDisplayMiB={settings?.minDisplayMiB ?? 0}
+            {snapshotCount}
+            snapshotsOpen={snapshotsDrawerOpen}
+            {canExport}
+            exporting={exportingReport}
+            onSelect={handleSelectObservation}
+            onToggleCheck={handleToggleCheck}
+            onClearChecks={handleClearChecks}
+            onDrill={handleDrill}
+            onNavigateBreadcrumb={handleNavigateBreadcrumb}
+            onRetry={handleRetryArea}
+            onBulkStage={handleBulkStage}
+            onToggleLargeFiles={handleToggleLargeFiles}
+            onChangeMinFileMiB={handleChangeMinFileMiB}
+            onToggleSnapshots={handleToggleSnapshots}
+            onExport={handleExportReport}
+          />
+        </section>
+
+        <Inspector
+          locale={resolvedLocale}
+          observation={selectedObservation}
           {retryingPath}
           {stagingBusy}
-          {includeLargeFiles}
-          {minFileMiB}
-          minDisplayMiB={settings?.minDisplayMiB ?? 0}
-          onSelect={handleSelectObservation}
-          onToggleCheck={handleToggleCheck}
-          onClearChecks={handleClearChecks}
-          onDrill={handleDrill}
-          onNavigateBreadcrumb={handleNavigateBreadcrumb}
+          onStage={handleStagePaths}
+          onCopyCommand={handleCopyCommand}
+          onReveal={handleRevealInFinder}
           onRetry={handleRetryArea}
-          onBulkStage={handleBulkStage}
-          onToggleLargeFiles={handleToggleLargeFiles}
-          onChangeMinFileMiB={handleChangeMinFileMiB}
+          onDrill={handleDrill}
         />
-      </section>
-
-      <Inspector
-        observation={selectedObservation}
-        {retryingPath}
-        {stagingBusy}
-        onStage={handleStagePaths}
-        onCopyCommand={handleCopyCommand}
-        onReveal={handleRevealInFinder}
-        onRetry={handleRetryArea}
-        onDrill={handleDrill}
-      />
-    </main>
+      </main>
+    {/if}
   {/if}
 
   {#if toastMessage}

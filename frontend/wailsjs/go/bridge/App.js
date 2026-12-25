@@ -6,6 +6,10 @@ export function CancelScan() {
   return window['go']['bridge']['App']['CancelScan']();
 }
 
+export function ExportDiagnosticReport(arg1) {
+  return window['go']['bridge']['App']['ExportDiagnosticReport'](arg1);
+}
+
 export function GetSettings() {
   return window['go']['bridge']['App']['GetSettings']();
 }
@@ -16,6 +20,10 @@ export function GetVolumeInfo() {
 
 export function InspectRoot(arg1, arg2, arg3, arg4) {
   return window['go']['bridge']['App']['InspectRoot'](arg1, arg2, arg3, arg4);
+}
+
+export function ListLocalSnapshots() {
+  return window['go']['bridge']['App']['ListLocalSnapshots']();
 }
 
 export function ListQuarantine() {

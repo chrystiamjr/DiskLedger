@@ -1,8 +1,12 @@
-import type { Observation, ObservationStatus } from "./types";
+import { catalogs, translate, type MessageKey } from "./i18n";
+import type { Locale, Observation, ObservationStatus } from "./types";
 
 const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] as const;
 
-export function formatBinaryBytes(bytes: number | null | undefined): string {
+export function formatBinaryBytes(
+  bytes: number | null | undefined,
+  locale: Locale = "pt-BR"
+): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) {
     return "—";
   }
@@ -15,7 +19,8 @@ export function formatBinaryBytes(bytes: number | null | undefined): string {
     value /= 1024;
     unitIndex++;
   }
-  return `${value.toFixed(1).replace(".", ",")} ${BINARY_UNITS[unitIndex]}`;
+  const formatted = locale === "pt-BR" ? value.toFixed(1).replace(".", ",") : value.toFixed(1);
+  return `${formatted} ${BINARY_UNITS[unitIndex]}`;
 }
 
 export function shortenHomePath(path: string, homeDir?: string): string {
@@ -129,106 +134,101 @@ export function formatVolumeUsedPercent(usedBytes: number, totalBytes: number): 
   return Math.min(100, Math.max(0, Math.round((usedBytes / totalBytes) * 100)));
 }
 
-export function formatCategoryLabel(category: string): string {
-  switch (category) {
-    case "virtual_disk":
-      return "Disco virtual";
-    case "simulators":
-      return "Simuladores Xcode";
-    case "developer_tools":
-      return "Ferramentas de desenvolvimento";
-    case "cache_location":
-      return "Cache";
-    case "development_artifacts":
-      return "Artefatos de build";
-    case "possible_dump":
-      return "Dump .hprof";
-    case "applications":
-      return "Aplicativos";
-    case "personal_files":
-      return "Arquivos pessoais";
-    case "backups":
-      return "Backups";
-    case "repository_metadata":
-      return "Metadados de repositório (.git)";
-    case "system":
-      return "Sistema";
-    case "unknown":
-    default:
-      return "Área de armazenamento";
-  }
+const CATEGORY_KEYS: Record<string, MessageKey> = {
+  virtual_disk: "cat.virtual_disk",
+  simulators: "cat.simulators",
+  developer_tools: "cat.developer_tools",
+  cache_location: "cat.cache_location",
+  development_artifacts: "cat.development_artifacts",
+  possible_dump: "cat.possible_dump",
+  applications: "cat.applications",
+  personal_files: "cat.personal_files",
+  backups: "cat.backups",
+  repository_metadata: "cat.repository_metadata",
+  system: "cat.system",
+  unknown: "cat.unknown"
+};
+
+export function formatCategoryLabel(category: string, locale: Locale = "pt-BR"): string {
+  return translate(locale, CATEGORY_KEYS[category] ?? "cat.unknown");
 }
 
-export function formatRiskLabel(risk: string): string {
-  switch (risk) {
-    case "high":
-      return "Alto";
-    case "medium":
-      return "Médio";
-    case "low":
-      return "Baixo";
-    default:
-      return risk || "—";
-  }
+const RISK_KEYS: Record<string, MessageKey> = {
+  high: "risk.high",
+  medium: "risk.medium",
+  low: "risk.low"
+};
+
+export function formatRiskLabel(risk: string, locale: Locale = "pt-BR"): string {
+  const key = RISK_KEYS[risk];
+  return key ? translate(locale, key) : risk || "—";
 }
 
-export function formatActionModeLabel(mode: string): string {
-  switch (mode) {
-    case "quarantine":
-      return "Quarentena";
-    case "guided":
-      return "Guiado";
-    case "readonly":
-      return "Somente leitura";
-    default:
-      return mode || "—";
-  }
+const MODE_KEYS: Record<string, MessageKey> = {
+  quarantine: "mode.quarantine",
+  guided: "mode.guided",
+  readonly: "mode.readonly"
+};
+
+export function formatActionModeLabel(mode: string, locale: Locale = "pt-BR"): string {
+  const key = MODE_KEYS[mode];
+  return key ? translate(locale, key) : mode || "—";
 }
 
-export function formatStatusShort(status: ObservationStatus): string {
-  switch (status) {
-    case "timeout":
-      return "timeout";
-    case "permission_denied":
-      return "sem permissão";
-    case "not_scanned":
-      return "não escaneado";
-    case "cancelled":
-      return "cancelado";
-    case "partial":
-      return "parcial";
-    case "skipped_symlink":
-      return "symlink";
-    case "skipped_mount":
-      return "outro volume";
-    case "duplicate_hardlink":
-      return "hard link";
-    case "complete":
-    default:
-      return "concluído";
-  }
+const STATUS_KEYS: Record<ObservationStatus, MessageKey> = {
+  timeout: "status.timeout",
+  permission_denied: "status.permission_denied",
+  not_scanned: "status.not_scanned",
+  cancelled: "status.cancelled",
+  partial: "status.partial",
+  skipped_symlink: "status.skipped_symlink",
+  skipped_mount: "status.skipped_mount",
+  duplicate_hardlink: "status.duplicate_hardlink",
+  complete: "status.complete"
+};
+
+export function formatStatusShort(status: ObservationStatus, locale: Locale = "pt-BR"): string {
+  return translate(locale, STATUS_KEYS[status] ?? "status.complete");
 }
 
-export function formatAgeDays(modTimeUnix: number, nowMs: number = Date.now()): string {
+export function formatObservationHint(
+  obs: Pick<Observation, "hint" | "hintKey">,
+  locale: Locale = "pt-BR"
+): string {
+  if (obs.hintKey && Object.hasOwn(catalogs["en-US"], obs.hintKey)) {
+    return translate(locale, obs.hintKey as MessageKey);
+  }
+  return obs.hint || "";
+}
+
+export function formatAgeDays(
+  modTimeUnix: number,
+  nowMs: number = Date.now(),
+  locale: Locale = "pt-BR"
+): string {
   if (!Number.isFinite(modTimeUnix) || modTimeUnix <= 0) {
     return "";
   }
   const diffDays = Math.floor((nowMs - modTimeUnix * 1000) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) return "hoje";
-  if (diffDays === 1) return "há 1 dia";
-  return `há ${diffDays} dias`;
+  if (diffDays <= 0) return translate(locale, "time.today");
+  if (diffDays === 1) return translate(locale, "time.oneDayAgo");
+  return translate(locale, "time.daysAgo", { count: diffDays });
 }
 
-export function formatStagedAt(isoString: string, nowMs: number = Date.now()): string {
+export function formatStagedAt(
+  isoString: string,
+  nowMs: number = Date.now(),
+  locale: Locale = "pt-BR"
+): string {
   if (!isoString) return "—";
   const parsed = Date.parse(isoString);
   if (Number.isNaN(parsed)) return isoString;
   const diffSec = Math.floor((nowMs - parsed) / 1000);
   if (diffSec >= 0 && diffSec < 60) {
-    return "agora";
+    return translate(locale, "time.justNow");
   }
   try {
-    return new Intl.DateTimeFormat("pt-BR", {
+    return new Intl.DateTimeFormat(locale, {
       day: "2-digit",
       month: "2-digit",
       hour: "2-digit",
@@ -239,32 +239,46 @@ export function formatStagedAt(isoString: string, nowMs: number = Date.now()): s
   }
 }
 
-export function formatElapsed(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "0 ms";
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+export function formatSnapshotDate(unixSeconds: number, locale: Locale = "pt-BR"): string {
+  if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) {
+    return "";
+  }
+  return new Intl.DateTimeFormat(locale, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(new Date(unixSeconds * 1000));
 }
 
-export function formatQuarantineError(err: unknown): string {
+export function formatElapsed(ms: number, locale: Locale = "pt-BR"): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const sec = (ms / 1000).toFixed(1);
+  return `${locale === "pt-BR" ? sec.replace(".", ",") : sec} s`;
+}
+
+export function formatQuarantineError(err: unknown, locale: Locale = "pt-BR"): string {
   const raw = err instanceof Error ? err.message : String(err ?? "");
   const lower = raw.toLowerCase();
 
   if (lower.includes("restore destination already exists")) {
-    return "Não foi possível restaurar: o caminho de destino já existe no disco. Nada foi sobrescrito e o item continua seguro na quarentena.";
+    return translate(locale, "qerr.destExists");
   }
   if (lower.includes("cross-device move")) {
-    return "A quarentena exige que o item esteja no mesmo volume do usuário. Movimentações entre volumes diferentes não são suportadas.";
+    return translate(locale, "qerr.crossDevice");
   }
   if (lower.includes("not eligible for quarantine")) {
-    return `Caminho não elegível para quarentena pela política de segurança (${raw}).`;
+    return translate(locale, "qerr.notEligible", { raw });
   }
   if (lower.includes("quarantine entry not found")) {
-    return "Item não encontrado no manifesto da quarentena.";
+    return translate(locale, "qerr.notFound");
   }
   if (lower.includes("outside quarantine root")) {
-    return "Operação bloqueada: caminho fora do diretório da quarentena.";
+    return translate(locale, "qerr.outsideRoot");
   }
-  return raw || "Erro inesperado ao executar operação na quarentena.";
+  return raw || translate(locale, "qerr.fallback");
 }
 
 function normalizePath(path: string): string {
@@ -378,54 +392,48 @@ export function isCriticalProtected(obs: Observation): boolean {
   );
 }
 
-export function getCriticalWarning(obs: Observation): CriticalWarning | null {
+export function getCriticalWarning(
+  obs: Observation,
+  locale: Locale = "pt-BR"
+): CriticalWarning | null {
   if (!isCriticalProtected(obs)) return null;
 
   const lowerPath = obs.path.toLowerCase();
-  if (
-    lowerPath.endsWith("/docker.raw") ||
-    lowerPath.includes("/com.docker.docker")
-  ) {
+  if (lowerPath.endsWith("/docker.raw") || lowerPath.includes("/com.docker.docker")) {
     return {
-      title: "Disco virtual do Docker — não apague manualmente",
-      reason:
-        "Contém toda a imagem do disco virtual do Docker Desktop (imagens, containers, volumes e configurações internas). Remover este item manualmente apaga todo o seu ambiente local do Docker.",
-      safeAlternative:
-        "Inspecione o uso com `docker system df` e faça a limpeza pelo próprio Docker Desktop ou via CLI do Docker."
+      title: translate(locale, "warn.docker.title"),
+      reason: translate(locale, "warn.docker.reason"),
+      safeAlternative: translate(locale, "warn.docker.safe")
     };
   }
 
   if (obs.category === "virtual_disk") {
     return {
-      title: "Disco virtual — não apague manualmente",
-      reason:
-        "Este arquivo representa o disco inteiro de uma máquina virtual. Removê-lo diretamente destrói o sistema e os dados da VM.",
-      safeAlternative: "Gerencie ou exclua a VM pelo gerenciador de virtualização correspondente."
+      title: translate(locale, "warn.vm.title"),
+      reason: translate(locale, "warn.vm.reason"),
+      safeAlternative: translate(locale, "warn.vm.safe")
     };
   }
 
   if (obs.category === "system") {
     return {
-      title: "Área crítica do macOS — não remover",
-      reason:
-        "Armazena arquivos essenciais do sistema operacional ou memória virtual (swap/sleepimage). Alterar ou apagar pode corromper o sistema."
+      title: translate(locale, "warn.system.title"),
+      reason: translate(locale, "warn.system.reason")
     };
   }
 
   if (obs.category === "repository_metadata") {
     return {
-      title: "Histórico Git (.git) — não remover",
-      reason:
-        "Guarda todo o histórico de commits, branches e objetos locais do repositório. Remover corrompe o controle de versão deste projeto."
+      title: translate(locale, "warn.git.title"),
+      reason: translate(locale, "warn.git.reason")
     };
   }
 
   if (obs.category === "backups") {
     return {
-      title: "Backup protegido — não apague manualmente",
-      reason:
-        "Contém snapshots ou arquivos de backup. Apagar manualmente pode invalidar restaurações anteriores.",
-      safeAlternative: "Ajuste a retenção ou apague snapshots antigos pelo próprio app de backup."
+      title: translate(locale, "warn.backups.title"),
+      reason: translate(locale, "warn.backups.reason"),
+      safeAlternative: translate(locale, "warn.backups.safe")
     };
   }
 

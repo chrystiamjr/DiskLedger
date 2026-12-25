@@ -1,8 +1,10 @@
 <script lang="ts">
   import { formatBinaryBytes, formatVolumeUsedPercent } from "../lib/format";
-  import type { ActiveTab, ThemeMode, VolumeInfo } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { ActiveTab, Locale, ThemeMode, VolumeInfo } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     activeTab: ActiveTab;
     volumeInfo: VolumeInfo | null;
     quarantineCount: number;
@@ -17,6 +19,7 @@
   }
 
   let {
+    locale,
     activeTab,
     volumeInfo,
     quarantineCount,
@@ -30,19 +33,26 @@
     onToggleTheme
   }: Props = $props();
 
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
   let usedPercent = $derived(
     volumeInfo ? formatVolumeUsedPercent(volumeInfo.usedBytes, volumeInfo.totalBytes) : 0
   );
 
   let volumeTooltip = $derived(
     volumeInfo
-      ? `Volume principal: ${formatBinaryBytes(volumeInfo.usedBytes)} usados de ${formatBinaryBytes(volumeInfo.totalBytes)} (${formatBinaryBytes(volumeInfo.availableBytes)} livres)`
-      : "Capacidade do volume principal"
+      ? t("topbar.volumeTooltip", {
+          used: formatBinaryBytes(volumeInfo.usedBytes, locale),
+          total: formatBinaryBytes(volumeInfo.totalBytes, locale),
+          available: formatBinaryBytes(volumeInfo.availableBytes, locale)
+        })
+      : t("topbar.volumeTooltipFallback")
   );
 
   let quarantinePillText = $derived(
     quarantineCount > 0
-      ? `${quarantineCount} · ${formatBinaryBytes(quarantineBytes)}`
+      ? `${quarantineCount} · ${formatBinaryBytes(quarantineBytes, locale)}`
       : "0"
   );
 </script>
@@ -50,7 +60,7 @@
 <header class="topbar">
   <div class="topbar-left">
     <span class="app-title">DiskLedger</span>
-    <div class="segmented" role="tablist" aria-label="Modos de visualização">
+    <div class="segmented" role="tablist" aria-label={t("topbar.tabsAria")}>
       <button
         type="button"
         role="tab"
@@ -59,7 +69,7 @@
         class:active={activeTab === "overview"}
         onclick={() => onSelectTab("overview")}
       >
-        Visão Geral
+        {t("topbar.tabOverview")}
       </button>
       <button
         type="button"
@@ -69,7 +79,7 @@
         class:active={activeTab === "dumps"}
         onclick={() => onSelectTab("dumps")}
       >
-        Dumps .hprof
+        {t("topbar.tabDumps")}
       </button>
       <button
         type="button"
@@ -79,7 +89,7 @@
         class:active={activeTab === "quarantine"}
         onclick={() => onSelectTab("quarantine")}
       >
-        Quarentena
+        {t("topbar.tabQuarantine")}
         <span class="count-pill" class:has-items={quarantineCount > 0}>
           {quarantinePillText}
         </span>
@@ -92,7 +102,7 @@
         class:active={activeTab === "settings"}
         onclick={() => onSelectTab("settings")}
       >
-        Configurações
+        {t("topbar.tabSettings")}
       </button>
     </div>
   </div>
@@ -103,7 +113,8 @@
         <div class="volume-fill" style:width={`${usedPercent}%`}></div>
       </div>
       <span class="volume-text">
-        <span class="mono">{formatBinaryBytes(volumeInfo?.availableBytes)}</span> livres
+        <span class="mono">{formatBinaryBytes(volumeInfo?.availableBytes, locale)}</span>
+        {t("topbar.freeSuffix")}
       </span>
     </div>
 
@@ -111,16 +122,16 @@
       type="button"
       class="btn btn-subtle"
       onclick={onToggleTheme}
-      title={resolvedTheme === "dark" ? "Mudar para aparência clara" : "Mudar para aparência escura"}
-      aria-label={resolvedTheme === "dark" ? "Mudar para aparência clara" : "Mudar para aparência escura"}
+      title={resolvedTheme === "dark" ? t("topbar.themeToLight") : t("topbar.themeToDark")}
+      aria-label={resolvedTheme === "dark" ? t("topbar.themeToLight") : t("topbar.themeToDark")}
     >
-      {resolvedTheme === "dark" ? "Claro" : "Escuro"}
+      {resolvedTheme === "dark" ? t("topbar.themeLight") : t("topbar.themeDark")}
     </button>
 
     {#if isScanning}
-      <button type="button" class="btn" onclick={onCancel}>Parar</button>
+      <button type="button" class="btn" onclick={onCancel}>{t("topbar.stop")}</button>
     {:else if hasScanned && activeTab !== "settings"}
-      <button type="button" class="btn" onclick={onRescan}>Nova varredura</button>
+      <button type="button" class="btn" onclick={onRescan}>{t("topbar.rescan")}</button>
     {/if}
   </div>
 </header>

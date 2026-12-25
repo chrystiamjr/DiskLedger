@@ -16,7 +16,9 @@ import (
 
 	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
+	"github.com/envolvosystems/heap-sweeper/internal/report"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
+	"github.com/envolvosystems/heap-sweeper/internal/snapshots"
 )
 
 // Event names emitted from Go to the Wails frontend.
@@ -63,15 +65,17 @@ type ScanDoneEvent struct {
 
 // Options configures a bridge App instance for production or headless testing.
 type Options struct {
-	HomeDir        string
-	StateDir       string
-	ConfigPath     string
-	SettingsPath   string
-	VolumePath     string
-	Emitter        Emitter
-	DefaultRootsFn func(homeDir string) []string
-	RevealFn       func(path string) error
-	SelectDirFn    func(title string) (string, error)
+	HomeDir         string
+	StateDir        string
+	ConfigPath      string
+	SettingsPath    string
+	VolumePath      string
+	Emitter         Emitter
+	DefaultRootsFn  func(homeDir string) []string
+	RevealFn        func(path string) error
+	SelectDirFn     func(title string) (string, error)
+	SaveFileFn      func(title, defaultFilename, ext string) (string, error)
+	ListSnapshotsFn func(ctx context.Context) snapshots.Report
 }
 
 // App exposes DiskLedger's scanning, settings, quarantine, and system inspection operations
@@ -87,16 +91,18 @@ type App struct {
 	activeSuppressed *atomic.Bool
 	scanSeq          uint64
 
-	homeDir        string
-	stateDir       string
-	configPath     string
-	settingsPath   string
-	volumePath     string
-	quarantine     *quarantine.Manager
-	defaultRootsFn func(homeDir string) []string
-	customRootsFn  bool
-	revealFn       func(path string) error
-	selectDirFn    func(title string) (string, error)
+	homeDir         string
+	stateDir        string
+	configPath      string
+	settingsPath    string
+	volumePath      string
+	quarantine      *quarantine.Manager
+	defaultRootsFn  func(homeDir string) []string
+	customRootsFn   bool
+	revealFn        func(path string) error
+	selectDirFn     func(title string) (string, error)
+	saveFileFn      func(title, defaultFilename, ext string) (string, error)
+	listSnapshotsFn func(ctx context.Context) snapshots.Report
 }
 
 // NewApp constructs an App using standard macOS/XDG home, config, and state directories.
@@ -174,17 +180,19 @@ func NewAppWithOptions(opts Options) *App {
 	}
 
 	return &App{
-		emitter:        opts.Emitter,
-		homeDir:        homeDir,
-		stateDir:       stateDir,
-		configPath:     configPath,
-		settingsPath:   settingsPath,
-		volumePath:     volumePath,
-		quarantine:     quarantine.NewManager(stateDir, homeDir),
-		defaultRootsFn: defaultRootsFn,
-		customRootsFn:  customRootsFn,
-		revealFn:       revealFn,
-		selectDirFn:    opts.SelectDirFn,
+		emitter:         opts.Emitter,
+		homeDir:         homeDir,
+		stateDir:        stateDir,
+		configPath:      configPath,
+		settingsPath:    settingsPath,
+		volumePath:      volumePath,
+		quarantine:      quarantine.NewManager(stateDir, homeDir),
+		defaultRootsFn:  defaultRootsFn,
+		customRootsFn:   customRootsFn,
+		revealFn:        revealFn,
+		selectDirFn:     opts.SelectDirFn,
+		saveFileFn:      opts.SaveFileFn,
+		listSnapshotsFn: opts.ListSnapshotsFn,
 	}
 }
 
@@ -647,6 +655,21 @@ func (a *App) ScanDumps() error {
 	})
 }
 
+// ListLocalSnapshots performs a read-only query of APFS local snapshots via tmutil.
+// Unavailability is modeled inside the returned Report rather than as a Go error.
+func (a *App) ListLocalSnapshots() (snapshots.Report, error) {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if a.listSnapshotsFn != nil {
+		return a.listSnapshotsFn(ctx), nil
+	}
+	return snapshots.ListLocalSnapshots(ctx, nil, snapshots.DefaultVolumes()), nil
+}
+
 // ListQuarantine returns all currently staged or missing quarantine entries.
 func (a *App) ListQuarantine() ([]quarantine.Entry, error) {
 	entries, err := a.quarantine.List()
@@ -702,6 +725,86 @@ func (a *App) RevealInFinder(path string) error {
 		return fmt.Errorf("reveal in finder %q: %w", cleanPath, err)
 	}
 	return a.revealFn(cleanPath)
+}
+
+// ExportDiagnosticReport builds and renders a privacy-redacted diagnostic report,
+// prompts the user for a destination path, and writes the file atomically.
+func (a *App) ExportDiagnosticReport(req report.ExportRequest) (report.ExportResult, error) {
+	now := time.Now().UTC()
+	doc, err := report.BuildDocument(req, a.homeDir, now)
+	if err != nil {
+		return report.ExportResult{}, err
+	}
+	payload, err := report.Render(doc, req.Format)
+	if err != nil {
+		return report.ExportResult{}, err
+	}
+
+	ext := "json"
+	filterLabel := "JSON (*.json)"
+	if req.Format == report.FormatMarkdown {
+		ext = "md"
+		filterLabel = "Markdown (*.md)"
+	}
+
+	defaultFilename := fmt.Sprintf("diskledger-report-%s.%s", now.Format("2006-01-02"), ext)
+	title := "Export diagnostic report"
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Locale)), "pt") {
+		title = "Exportar relatório de diagnóstico"
+	}
+
+	var destPath string
+	if a.saveFileFn != nil {
+		destPath, err = a.saveFileFn(title, defaultFilename, ext)
+	} else {
+		a.mu.Lock()
+		ctx := a.ctx
+		a.mu.Unlock()
+		if ctx == nil {
+			return report.ExportResult{}, errors.New("window context unavailable")
+		}
+
+		defaultDir := a.homeDir
+		if a.homeDir != "" {
+			desktopDir := filepath.Join(a.homeDir, "Desktop")
+			if info, statErr := os.Stat(desktopDir); statErr == nil && info.IsDir() {
+				defaultDir = desktopDir
+			}
+		}
+
+		destPath, err = wailsruntime.SaveFileDialog(ctx, wailsruntime.SaveDialogOptions{
+			Title:            title,
+			DefaultDirectory: defaultDir,
+			DefaultFilename:  defaultFilename,
+			Filters: []wailsruntime.FileFilter{
+				{
+					DisplayName: filterLabel,
+					Pattern:     "*." + ext,
+				},
+			},
+		})
+	}
+	if err != nil {
+		return report.ExportResult{}, err
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return report.ExportResult{
+			Cancelled: true,
+			Format:    req.Format,
+		}, nil
+	}
+
+	if err := report.WriteAtomic(destPath, payload); err != nil {
+		return report.ExportResult{}, err
+	}
+
+	return report.ExportResult{
+		Saved:        true,
+		Path:         destPath,
+		DisplayPath:  report.RedactHomePath(destPath, a.homeDir),
+		Format:       req.Format,
+		BytesWritten: len(payload),
+	}, nil
 }
 
 func (a *App) beginScan(

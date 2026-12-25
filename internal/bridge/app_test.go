@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
+	"github.com/envolvosystems/heap-sweeper/internal/report"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
+	"github.com/envolvosystems/heap-sweeper/internal/snapshots"
 )
 
 type recordedEvent struct {
@@ -891,5 +894,222 @@ func TestBridgeRevealInFinder(t *testing.T) {
 	}
 	if len(opened) != 2 || opened[1] != danglingLink {
 		t.Fatalf("expected reveal hook called with symlink %q, got %v", danglingLink, opened)
+	}
+}
+
+func TestApp_ListLocalSnapshots_UsesInjectedFn(t *testing.T) {
+	tmp := t.TempDir()
+	var gotCtx context.Context
+	expected := snapshots.Report{
+		Available: true,
+		Snapshots: []snapshots.LocalSnapshot{
+			{
+				Name:                "com.apple.TimeMachine.2026-12-20-101500.local",
+				Volume:              "/",
+				DateToken:           "2026-12-20-101500",
+				CreatedAtUnix:       1797761700,
+				Kind:                snapshots.KindTimeMachine,
+				GuidedDeleteCommand: "tmutil deletelocalsnapshots 2026-12-20-101500",
+			},
+			{
+				Name:   "com.apple.os.update-MSUPrepareUpdate",
+				Volume: "/System/Volumes/Data",
+				Kind:   snapshots.KindSystem,
+			},
+		},
+		GuidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1",
+		CheckedAtUnix:     1797762000,
+	}
+
+	app := NewAppWithOptions(Options{
+		HomeDir:  tmp,
+		StateDir: filepath.Join(tmp, "state"),
+		Emitter:  newFakeEmitter(),
+		ListSnapshotsFn: func(ctx context.Context) snapshots.Report {
+			gotCtx = ctx
+			return expected
+		},
+	})
+
+	report, err := app.ListLocalSnapshots()
+	if err != nil {
+		t.Fatalf("ListLocalSnapshots failed: %v", err)
+	}
+	if gotCtx == nil {
+		t.Fatalf("expected non-nil context passed to ListSnapshotsFn")
+	}
+	if !report.Available || len(report.Snapshots) != 2 {
+		t.Fatalf("expected available report with 2 snapshots, got %+v", report)
+	}
+	if report.Snapshots[0] != expected.Snapshots[0] || report.Snapshots[1] != expected.Snapshots[1] {
+		t.Fatalf("snapshots mismatch: got %+v, want %+v", report.Snapshots, expected.Snapshots)
+	}
+	if report.GuidedThinCommand != expected.GuidedThinCommand || report.CheckedAtUnix != expected.CheckedAtUnix {
+		t.Fatalf("report metadata mismatch: got %+v, want %+v", report, expected)
+	}
+}
+
+func TestApp_ExportDiagnosticReport_SavesFileAndRedacts(t *testing.T) {
+	homeDir := t.TempDir()
+	outPath := filepath.Join(homeDir, "out.json")
+	alloc := int64(4096)
+
+	var gotTitle, gotDefaultFilename, gotExt string
+	app := NewAppWithOptions(Options{
+		HomeDir:  homeDir,
+		StateDir: filepath.Join(homeDir, ".local", "state", "diskledger"),
+		Emitter:  newFakeEmitter(),
+		SaveFileFn: func(title, defaultFilename, ext string) (string, error) {
+			gotTitle = title
+			gotDefaultFilename = defaultFilename
+			gotExt = ext
+			return outPath, nil
+		},
+	})
+	app.Startup(context.Background())
+	defer app.Shutdown(context.Background())
+
+	req := report.ExportRequest{
+		Format: report.FormatJSON,
+		Locale: "pt-BR",
+		Volume: scanner.VolumeInfo{
+			Path:           homeDir,
+			TotalBytes:     1000,
+			UsedBytes:      600,
+			AvailableBytes: 400,
+		},
+		Overview: []scanner.Observation{
+			{
+				ID:             "obs-1",
+				Path:           filepath.Join(homeDir, "Library", "Caches"),
+				Kind:           "dir",
+				Category:       "cache_location",
+				Risk:           "low",
+				ActionMode:     "quarantine",
+				Status:         scanner.StatusComplete,
+				AllocatedBytes: &alloc,
+			},
+		},
+		GeneratedAtUnix: 1797762000,
+	}
+
+	res, err := app.ExportDiagnosticReport(req)
+	if err != nil {
+		t.Fatalf("ExportDiagnosticReport failed: %v", err)
+	}
+	if !res.Saved {
+		t.Fatalf("expected Saved=true, got %+v", res)
+	}
+	if res.Cancelled {
+		t.Fatalf("expected Cancelled=false, got %+v", res)
+	}
+	if res.BytesWritten <= 0 {
+		t.Fatalf("expected BytesWritten > 0, got %d", res.BytesWritten)
+	}
+	if res.Path != outPath {
+		t.Fatalf("expected Path %q, got %q", outPath, res.Path)
+	}
+	if res.DisplayPath != "~/out.json" {
+		t.Fatalf("expected DisplayPath %q, got %q", "~/out.json", res.DisplayPath)
+	}
+	if res.Format != report.FormatJSON {
+		t.Fatalf("expected Format %q, got %q", report.FormatJSON, res.Format)
+	}
+	if gotTitle != "Exportar relatório de diagnóstico" {
+		t.Fatalf("expected pt-BR dialog title, got %q", gotTitle)
+	}
+	if gotExt != "json" {
+		t.Fatalf("expected ext json, got %q", gotExt)
+	}
+	if !strings.HasPrefix(gotDefaultFilename, "diskledger-report-") || !strings.HasSuffix(gotDefaultFilename, ".json") {
+		t.Fatalf("unexpected defaultFilename %q", gotDefaultFilename)
+	}
+
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	if len(raw) != res.BytesWritten {
+		t.Fatalf("expected file length %d == BytesWritten %d", len(raw), res.BytesWritten)
+	}
+	if strings.Contains(string(raw), homeDir) {
+		t.Fatalf("exported JSON leaked homeDir %q:\n%s", homeDir, string(raw))
+	}
+
+	var parsed struct {
+		SchemaVersion string `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal exported JSON: %v", err)
+	}
+	if parsed.SchemaVersion != "1" {
+		t.Fatalf("expected schemaVersion \"1\", got %q", parsed.SchemaVersion)
+	}
+}
+
+func TestApp_ExportDiagnosticReport_CancelReturnsCancelled(t *testing.T) {
+	homeDir := t.TempDir()
+	var gotTitle, gotExt string
+	app := NewAppWithOptions(Options{
+		HomeDir:  homeDir,
+		StateDir: filepath.Join(homeDir, ".local", "state", "diskledger"),
+		Emitter:  newFakeEmitter(),
+		SaveFileFn: func(title, defaultFilename, ext string) (string, error) {
+			gotTitle = title
+			gotExt = ext
+			return "", nil
+		},
+	})
+	app.Startup(context.Background())
+	defer app.Shutdown(context.Background())
+
+	res, err := app.ExportDiagnosticReport(report.ExportRequest{
+		Format: report.FormatMarkdown,
+		Locale: "en-US",
+	})
+	if err != nil {
+		t.Fatalf("expected nil error on cancel, got %v", err)
+	}
+	if !res.Cancelled {
+		t.Fatalf("expected Cancelled=true, got %+v", res)
+	}
+	if res.Saved {
+		t.Fatalf("expected Saved=false, got %+v", res)
+	}
+	if res.Format != report.FormatMarkdown {
+		t.Fatalf("expected Format %q, got %q", report.FormatMarkdown, res.Format)
+	}
+	if gotTitle != "Export diagnostic report" {
+		t.Fatalf("expected en-US dialog title, got %q", gotTitle)
+	}
+	if gotExt != "md" {
+		t.Fatalf("expected ext md, got %q", gotExt)
+	}
+}
+
+func TestApp_ExportDiagnosticReport_RejectsInvalidFormatBeforeDialog(t *testing.T) {
+	homeDir := t.TempDir()
+	called := false
+	app := NewAppWithOptions(Options{
+		HomeDir:  homeDir,
+		StateDir: filepath.Join(homeDir, ".local", "state", "diskledger"),
+		Emitter:  newFakeEmitter(),
+		SaveFileFn: func(title, defaultFilename, ext string) (string, error) {
+			called = true
+			return filepath.Join(homeDir, "should-not-write.xml"), nil
+		},
+	})
+	app.Startup(context.Background())
+	defer app.Shutdown(context.Background())
+
+	_, err := app.ExportDiagnosticReport(report.ExportRequest{
+		Format: report.Format("xml"),
+		Locale: "en-US",
+	})
+	if err == nil {
+		t.Fatalf("expected error for invalid format \"xml\"")
+	}
+	if called {
+		t.Fatalf("SaveFileFn must not be called when format is invalid")
 	}
 }
