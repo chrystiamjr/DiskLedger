@@ -16,7 +16,7 @@
 
 1. **Policy gate (fail-closed):**
    - **Read-only (`readonly`):** Filesystem root (`/`), volume roots (`/Volumes/*`), `$HOME`, OS paths (`/System`, `/Library`, `/private/var/vm`, `/var/vm`, `/dev`, `/proc`, `/sys`), symlinks, repository metadata (`.git`), and protected top-level home directories (`Downloads`, `Documents`, `Desktop`, `Movies`, `Pictures`, `Music`, `Workspace`, `.local`, `Library`, `Library/Caches`) cannot be staged directly.
-   - **Guided-only (`guided`):** Tool-managed storage such as Docker data (`com.docker.docker`), Xcode CoreSimulator, `.qcow2` virtual disks, backups, and `/Applications` is blocked from direct quarantine and surfaced with safe read-only inspection guidance (e.g., `docker system df`, `xcrun simctl runtime list`).
+   - **Guided-only (`guided`):** Tool-managed storage such as Docker data (`com.docker.docker`), Xcode CoreSimulator, local AI/LLM model stores and caches (Ollama `~/.ollama/models` / `OLLAMA_MODELS`, Hugging Face `~/.cache/huggingface/hub` / `HF_HOME` / `HF_HUB_CACHE`, LM Studio `~/.lmstudio/models` + legacy `~/.cache/lm-studio`, and PyTorch/MLX `TORCH_HOME` deduplicated against Hugging Face), `.qcow2` virtual disks, backups, and `/Applications` is blocked from direct quarantine and surfaced with safe copy-only guided commands (e.g., `docker system df`, `xcrun simctl runtime list`, `hf cache ls`, `hf cache rm --dry-run`, `ollama list`, `ollama rm <model>`). Partial quarantine inside Hugging Face Hub (`~/.cache/huggingface/hub`, `HF_HUB_CACHE`, `$HF_HOME/hub`) is strictly prohibited because it breaks content-addressed `blobs/` and relative `snapshots/` symlinks.
    - **Quarantine-eligible (`quarantine`):** Safe individual items and subdirectories inside allowed roots pass an additional stage-time check (`policy.EvaluateForStage`) that verifies non-symlink status and checks bounded descendants for protected `.git`, `.qcow2`, or backup markers.
 
 2. **Stage 1 — Move to quarantine:**
@@ -38,7 +38,7 @@
 
 All scan preferences can be edited inside the app via the **Configurações** tab and are saved atomically to `~/.config/diskledger/settings.json` (respecting `XDG_CONFIG_HOME`):
 
-- **What to scan (`presets`):** toggles for Docker, Xcode Simulators, Applications, Build Caches, User Caches, Personal Folders, and JVM `.hprof` dumps
+- **What to scan (`presets`):** toggles for Docker, Xcode Simulators, Local AI / LLM Models & Caches, Applications, Build Caches, User Caches, Personal Folders, and JVM `.hprof` dumps
 - **Where to scan (`customRoots`, `dumpScanFolders`, `excludedPatterns`):** extra folders added via the native macOS picker, `.hprof` search paths, and excluded directory/file patterns
 - **Limits (`budgetSeconds`, `areaTimeoutSeconds`, `overviewDepth`, `maxChildren`, `minDisplayMiB`):** overall time budget, per-area timeout, depth (`0` = root, `1` = immediate children), child cap, and display filter
 - **Large files & dumps (`largeFileMiB`, `includeLargeFilesByDefault`, `dumpMinSizeMB`, `dumpMinAgeDays`, `appDetection`):** threshold for what counts as a large file and `.hprof` filtering rules
@@ -55,4 +55,5 @@ Other state paths used by DiskLedger:
 - **APFS clones & local snapshots:** When blocks are retained by APFS clones or local Time Machine snapshots, **Private / Reclaimable** is lower than **Allocated**, highlighting how much space deleting the item would free immediately. You can inspect local snapshots in the Snapshots panel or with `tmutil listlocalsnapshots /`.
 - **Hard links, symlinks, and mount boundaries:** Hard links are deduplicated by `(dev, ino)` during directory measurement so shared blocks are not double-counted. Symlinks are never followed and mount points (`st_dev` changes) are never crossed.
 - **macOS TCC permissions:** Protected directories (e.g., `~/Library/Mail`, `~/Library/Safari`) report `permission_denied` distinctly from `timeout`. Grant **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access** when you want to measure them.
+- **Ollama GUI `launchctl setenv` override:** On macOS, Ollama GUI reads `OLLAMA_MODELS` from `launchd` (`launchctl setenv OLLAMA_MODELS <dir>`) rather than shell profile files. DiskLedger checks `launchctl getenv OLLAMA_MODELS` in read-only mode and alerts in the Inspector when an override applies so Terminal `ollama rm` commands target the same directory.
 - **Same-volume quarantine:** Staging requires the target and `~/.local/state/diskledger/quarantine` to reside on the same filesystem volume so every move is atomic and reversible.

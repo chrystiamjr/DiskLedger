@@ -3,8 +3,11 @@ package policy
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/envolvosystems/heap-sweeper/internal/classify"
 )
 
 func TestEvaluateBlocklistAndTopLevelRoots(t *testing.T) {
@@ -703,6 +706,165 @@ func TestEvaluateForStageRejectsSymlinkAndNestedGit(t *testing.T) {
 		}
 		if dec.Eligible {
 			t.Fatalf("EvaluateForStage(%q) Eligible = true on error, want false", missing)
+		}
+	})
+}
+
+func TestEvaluateAIModelsAndHuggingFaceNoPartialQuarantine(t *testing.T) {
+	home := "/Users/alice"
+	env := classify.AIEnvConfig{
+		OllamaLaunchctlModels: "/Volumes/AI/ollama-models",
+		HFHubCache:            "/Volumes/AI/hf-hub",
+		TorchHome:             "/Volumes/AI/torch",
+	}
+
+	cases := []struct {
+		name         string
+		path         string
+		kind         string
+		wantPrimary  string
+		wantCommands []string
+	}{
+		{
+			name:         "default HF hub root",
+			path:         home + "/.cache/huggingface/hub",
+			kind:         "directory",
+			wantPrimary:  "hf cache ls",
+			wantCommands: []string{"hf cache ls", "hf cache rm --dry-run"},
+		},
+		{
+			name:         "HF hub nested model directory (never partial quarantine)",
+			path:         home + "/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B",
+			kind:         "directory",
+			wantPrimary:  "hf cache ls",
+			wantCommands: []string{"hf cache ls", "hf cache rm --dry-run"},
+		},
+		{
+			name:         "HF hub nested blob file (never partial quarantine)",
+			path:         home + "/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B/blobs/deadbeef",
+			kind:         "file",
+			wantPrimary:  "hf cache ls",
+			wantCommands: []string{"hf cache ls", "hf cache rm --dry-run"},
+		},
+		{
+			name:         "custom HF_HUB_CACHE nested file",
+			path:         "/Volumes/AI/hf-hub/models--demo/snapshots/rev/weights.safetensors",
+			kind:         "file",
+			wantPrimary:  "hf cache ls",
+			wantCommands: []string{"hf cache ls", "hf cache rm --dry-run"},
+		},
+		{
+			name:         "Ollama launchctl override directory",
+			path:         "/Volumes/AI/ollama-models",
+			kind:         "directory",
+			wantPrimary:  "ollama list",
+			wantCommands: []string{"ollama list", "ollama rm <model>", "launchctl getenv OLLAMA_MODELS"},
+		},
+		{
+			name:         "LM Studio modern models directory",
+			path:         home + "/.lmstudio/models/org/model.gguf",
+			kind:         "file",
+			wantPrimary:  "lms ls",
+			wantCommands: []string{"lms ls"},
+		},
+		{
+			name:         "LM Studio legacy cache directory",
+			path:         home + "/.cache/lm-studio",
+			kind:         "directory",
+			wantPrimary:  "lms ls",
+			wantCommands: []string{"lms ls"},
+		},
+		{
+			name:         "TORCH_HOME override directory",
+			path:         "/Volumes/AI/torch/hub/checkpoints/model.pt",
+			kind:         "file",
+			wantPrimary:  `du -sh "${TORCH_HOME:-$HOME/.cache/torch}"`,
+			wantCommands: []string{`du -sh "${TORCH_HOME:-$HOME/.cache/torch}"`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := EvaluateWithEnv(tc.path, tc.kind, home, env)
+			if dec.Eligible {
+				t.Fatalf("EvaluateWithEnv(%q) Eligible = true, want false", tc.path)
+			}
+			if dec.Mode != ModeGuided {
+				t.Fatalf("EvaluateWithEnv(%q) Mode = %q, want %q", tc.path, dec.Mode, ModeGuided)
+			}
+			if dec.GuidedCommand != tc.wantPrimary {
+				t.Fatalf("GuidedCommand = %q, want %q", dec.GuidedCommand, tc.wantPrimary)
+			}
+			if !reflect.DeepEqual(dec.GuidedCommands, tc.wantCommands) {
+				t.Fatalf("GuidedCommands = %v, want %v", dec.GuidedCommands, tc.wantCommands)
+			}
+		})
+	}
+}
+
+func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
+	home := t.TempDir()
+
+	hfBlob := filepath.Join(home, ".cache", "huggingface", "hub", "models--org--model", "blobs", "blob1")
+	if err := os.MkdirAll(filepath.Dir(hfBlob), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hfBlob, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	safeSibling := filepath.Join(home, ".cache", "safe-tool")
+	if err := os.MkdirAll(safeSibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(safeSibling, "entry.bin"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	customParent := filepath.Join(home, "ai-parent")
+	customOllama := filepath.Join(customParent, "ollama-override")
+	if err := os.MkdirAll(customOllama, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := classify.AIEnvConfig{OllamaLaunchctlModels: customOllama}
+
+	t.Run("rejects partial blob file inside huggingface hub", func(t *testing.T) {
+		dec, err := EvaluateForStageWithEnv(hfBlob, home, env)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if dec.Eligible || dec.Mode != ModeGuided {
+			t.Fatalf("got %+v, want Eligible=false Mode=guided", dec)
+		}
+	})
+
+	t.Run("rejects parent .cache directory containing huggingface hub", func(t *testing.T) {
+		dec, err := EvaluateForStageWithEnv(filepath.Join(home, ".cache"), home, env)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if dec.Eligible || dec.Mode != ModeGuided {
+			t.Fatalf("got %+v, want Eligible=false Mode=guided", dec)
+		}
+	})
+
+	t.Run("rejects parent directory containing launchctl Ollama override", func(t *testing.T) {
+		dec, err := EvaluateForStageWithEnv(customParent, home, env)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if dec.Eligible || dec.Mode != ModeGuided {
+			t.Fatalf("got %+v, want Eligible=false Mode=guided", dec)
+		}
+	})
+
+	t.Run("still allows unrelated safe sibling cache directory", func(t *testing.T) {
+		dec, err := EvaluateForStageWithEnv(safeSibling, home, env)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !dec.Eligible || dec.Mode != ModeQuarantine {
+			t.Fatalf("got %+v, want Eligible=true Mode=quarantine", dec)
 		}
 	})
 }

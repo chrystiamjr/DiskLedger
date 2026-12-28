@@ -143,6 +143,8 @@ export const ptBR: Record<MessageKey, string> = {
   "insp.apfsNote":
     "Em APFS, espaço alocado não garante recuperação imediata ao apagar (clones, snapshots locais e hard links podem manter os blocos).",
   "insp.guidedCmdLabel": "Comando somente leitura",
+  "insp.guidedCmdsLabel": "Comandos guiados (somente cópia)",
+  "insp.copyCmdAria": "Copiar comando {command}",
   "insp.btnRetrying": "Retomando área (120s)…",
   "insp.btnRetry": "Retomar só esta área (120s)",
   "insp.permReadOnlyTitle": "Somente leitura:",
@@ -244,6 +246,9 @@ export const ptBR: Record<MessageKey, string> = {
   "settings.presetDockerDesc": "~/Library/Containers/com.docker.docker · modo guiado",
   "settings.presetSimulators": "Simuladores Xcode",
   "settings.presetSimulatorsDesc": "CoreSimulator do usuário e do sistema · modo guiado",
+  "settings.presetAiModels": "Modelos e caches de IA / LLM locais",
+  "settings.presetAiModelsDesc":
+    "Ollama, Hugging Face, LM Studio e PyTorch/MLX · modo somente leitura / guiado",
   "settings.presetApps": "Aplicativos",
   "settings.presetAppsDesc": "/Applications · modo guiado",
   "settings.presetBuildCaches": "Caches de build e pacotes",
@@ -326,6 +331,7 @@ export const ptBR: Record<MessageKey, string> = {
   // Categories, Risk, ActionMode, Status
   "cat.virtual_disk": "Disco virtual",
   "cat.simulators": "Simuladores Xcode",
+  "cat.ai_models": "Modelos de IA / LLM",
   "cat.developer_tools": "Ferramentas de desenvolvimento",
   "cat.cache_location": "Cache",
   "cat.development_artifacts": "Artefatos de build",
@@ -391,8 +397,32 @@ export const ptBR: Record<MessageKey, string> = {
   "warn.backups.reason":
     "Contém snapshots ou arquivos de backup. Apagar manualmente pode invalidar restaurações anteriores.",
   "warn.backups.safe": "Ajuste a retenção ou apague snapshots antigos pelo próprio app de backup.",
+  "warn.hf_hub.title": "Cache Hugging Face Hub — nunca coloque em quarentena parcial",
+  "warn.hf_hub.reason":
+    "O Hugging Face armazena pesos em blobs endereçados por hash ligados por symlinks relativos em snapshots/. Colocar subpastas ou arquivos individuais em quarentena corrompe o layout do cache.",
+  "warn.hf_hub.safe":
+    "Inspecione e simule a limpeza no Terminal com `hf cache ls` e `hf cache rm --dry-run`.",
+  "warn.ollama_override.title": "Override de diretório do Ollama detectado (launchctl setenv)",
+  "warn.ollama_override.reason":
+    "O app GUI do Ollama no macOS lê OLLAMA_MODELS via launchd (`launchctl setenv OLLAMA_MODELS <dir>`), e não pelo shell. Confirme com `launchctl getenv OLLAMA_MODELS` para garantir que `ollama rm` no Terminal aponte para a mesma pasta.",
+  "warn.ollama_override.safe":
+    "Liste modelos com `ollama list` e remova manualmente com `ollama rm <model>`.",
+  "warn.ollama_gui.title": "Atenção ao Ollama GUI no macOS (launchctl setenv)",
+  "warn.ollama_gui.reason":
+    "Se o Ollama GUI usa um diretório customizado de modelos no macOS, o override é aplicado via `launchctl setenv OLLAMA_MODELS <dir>`. Confira o diretório ativo antes de remover modelos.",
+  "warn.ollama_gui.safe":
+    "Liste modelos com `ollama list` e remova manualmente com `ollama rm <model>`.",
 
   // Backend classify HintKeys
+  "hint.ai_ollama":
+    "Inspecione modelos Ollama com ollama list / ollama rm; verifique launchctl setenv OLLAMA_MODELS se o Ollama GUI usa diretório customizado",
+  "hint.ai_ollama_override":
+    "Diretório customizado OLLAMA_MODELS detectado; verifique launchctl setenv OLLAMA_MODELS no Ollama GUI e gerencie modelos com ollama rm",
+  "hint.ai_huggingface":
+    "Inspecione o cache Hugging Face / MLX com hf cache ls; nunca coloque em quarentena parcial dentro de hub (quebra blobs/symlinks)",
+  "hint.ai_lmstudio": "Inspecione modelos locais no LM Studio (somente leitura)",
+  "hint.ai_pytorch":
+    "Inspecione caches locais de PyTorch/MLX (somente leitura; modelos MLX também compartilham o Hugging Face Hub)",
   "hint.gradle_wrapper": "Revisar versões baixadas do Gradle",
   "hint.gradle_caches": "Inspecionar caches de build e dependências",
   "hint.npm_npx": "Revisar pacotes instalados pelo npx",

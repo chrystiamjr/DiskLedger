@@ -12,6 +12,7 @@ export type ObservationStatus =
 export type Category =
   | "virtual_disk"
   | "simulators"
+  | "ai_models"
   | "developer_tools"
   | "cache_location"
   | "development_artifacts"
@@ -41,6 +42,7 @@ export interface Observation {
   hint: string;
   hintKey?: string;
   guidedCommand: string;
+  guidedCommands?: string[];
   detail: string;
   allocatedBytes: number | null;
   logicalBytes: number | null;
@@ -93,6 +95,7 @@ export interface QuarantineEntry {
 export interface PresetToggles {
   docker: boolean;
   simulators: boolean;
+  aiModels: boolean;
   applications: boolean;
   buildCaches: boolean;
   userCaches: boolean;

@@ -76,6 +76,7 @@
     const enabledCount = [
       p.docker,
       p.simulators,
+      p.aiModels,
       p.applications,
       p.buildCaches,
       p.userCaches,

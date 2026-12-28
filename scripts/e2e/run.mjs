@@ -62,7 +62,7 @@ function buildShimScript(fixture, mode) {
   };
   const settings = {
     language: "auto",
-    presets: { docker: true, simulators: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
+    presets: { docker: true, simulators: true, aiModels: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],
     excludedPatterns: ["node_modules", ".git"],

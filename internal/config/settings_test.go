@@ -12,7 +12,7 @@ func TestDefaultSettingsValues(t *testing.T) {
 	if s.Language != "auto" {
 		t.Fatalf("Language = %q, want auto", s.Language)
 	}
-	if !s.Presets.Docker || !s.Presets.Simulators || !s.Presets.Applications ||
+	if !s.Presets.Docker || !s.Presets.Simulators || !s.Presets.AIModels || !s.Presets.Applications ||
 		!s.Presets.BuildCaches || !s.Presets.UserCaches || !s.Presets.PersonalFolders || !s.Presets.HprofDumps {
 		t.Fatalf("expected all presets enabled by default, got %+v", s.Presets)
 	}
@@ -71,6 +71,7 @@ func TestSaveAndLoadSettingsRoundTrip(t *testing.T) {
 	in := DefaultSettings("/Users/alice")
 	in.Language = "en-US"
 	in.Presets.Docker = false
+	in.Presets.AIModels = false
 	in.Presets.PersonalFolders = false
 	in.CustomRoots = []string{"~/Movies", "/Users/alice/Android/Sdk", "~/Movies"}
 	in.ExcludedPatterns = []string{"node_modules", ".git", "target"}
