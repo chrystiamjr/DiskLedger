@@ -99,12 +99,26 @@ jobs:
           NEXT_TAG: ${{ steps.plan.outputs.next_tag }}
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B release/control-room origin/control-room
+          if ! git merge-base --is-ancestor origin/main HEAD; then
+            if ! git merge --no-edit origin/main; then
+              CONFLICTS="$(git diff --name-only --diff-filter=U)"
+              if [[ "$CONFLICTS" == "CHANGELOG.md" ]]; then
+                git checkout --theirs -- CHANGELOG.md
+                git add CHANGELOG.md
+                git commit --no-edit
+              else
+                echo "ERROR: Unexpected merge conflicts with origin/main outside CHANGELOG.md:"
+                echo "$CONFLICTS"
+                exit 1
+              fi
+            fi
+          fi
           node scripts/release-train.mjs update-changelog \
             --plan "$RUNNER_TEMP/release-plan.json" \
             --changelog CHANGELOG.md
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [[ -n "$(git status --porcelain CHANGELOG.md)" ]]; then
             git add CHANGELOG.md
             git commit -m "chore(release): prepare ${NEXT_TAG} changelog"
