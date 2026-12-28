@@ -4,6 +4,20 @@ All notable changes to **DiskLedger** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-28
+
+### Features
+- **scanner:** add macOS getattrlistbulk walker and APFS private size (`1da3f0c`)
+
+### Fixes
+- **scanner:** call Darwin getattrlist/getattrlistbulk via libSystem wrappers (`6db405d`)
+
+### Documentation
+- add AGENTS.md repository guidelines (`695389f`)
+
+### CI & Tooling
+- **release-train:** sync origin/main into release branch before changelog update (`2a735e2`)
+
 ## [0.2.0] - 2026-12-28
 
 ### Features
