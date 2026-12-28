@@ -123,6 +123,7 @@ type ObservationItem struct {
 	ActionMode     string `json:"actionMode"`
 	Status         string `json:"status"`
 	AllocatedBytes *int64 `json:"allocatedBytes"`
+	PrivateBytes   *int64 `json:"privateBytes,omitempty"`
 	LogicalBytes   *int64 `json:"logicalBytes,omitempty"`
 	App            string `json:"app,omitempty"`
 	ModTime        string `json:"modTime,omitempty"`
@@ -236,6 +237,7 @@ func projectObservations(items []scanner.Observation, homeDir string) []Observat
 			ActionMode:     string(obs.ActionMode),
 			Status:         string(obs.Status),
 			AllocatedBytes: cloneInt64Ptr(obs.AllocatedBytes),
+			PrivateBytes:   cloneInt64Ptr(obs.PrivateBytes),
 			LogicalBytes:   cloneInt64Ptr(obs.LogicalBytes),
 			App:            RedactHomePath(obs.App, homeDir),
 			GuidedCommand:  RedactHomePath(obs.GuidedCommand, homeDir),
@@ -402,6 +404,7 @@ type mdLabels struct {
 	colRisk             string
 	colStatus           string
 	colAllocated        string
+	colPrivate          string
 	colApp              string
 	colDetail           string
 	colSnapshot         string
@@ -444,6 +447,7 @@ func labelsFor(locale string) mdLabels {
 			colRisk:             "Risco",
 			colStatus:           "Status",
 			colAllocated:        "Alocado",
+			colPrivate:          "Privado",
 			colApp:              "Aplicativo",
 			colDetail:           "Detalhe",
 			colSnapshot:         "Snapshot",
@@ -484,6 +488,7 @@ func labelsFor(locale string) mdLabels {
 		colRisk:             "Risk",
 		colStatus:           "Status",
 		colAllocated:        "Allocated",
+		colPrivate:          "Private",
 		colApp:              "App",
 		colDetail:           "Detail",
 		colSnapshot:         "Snapshot",
@@ -556,15 +561,16 @@ func renderMarkdown(doc Document) string {
 	// Detected dumps
 	if len(doc.Dumps) > 0 {
 		writef(&b, "## %s\n\n", l.dumpsHeading)
-		writef(&b, "| %s | %s | %s | %s | %s |\n", l.colPath, l.colApp, l.colRisk, l.colStatus, l.colAllocated)
-		b.WriteString("| --- | --- | --- | --- | --- |\n")
+		writef(&b, "| %s | %s | %s | %s | %s | %s |\n", l.colPath, l.colApp, l.colRisk, l.colStatus, l.colAllocated, l.colPrivate)
+		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 		for _, item := range doc.Dumps {
-			writef(&b, "| %s | %s | %s | %s | %s |\n",
+			writef(&b, "| %s | %s | %s | %s | %s | %s |\n",
 				escapeTableCell(item.Path),
 				escapeTableCell(item.App),
 				escapeTableCell(item.Risk),
 				escapeTableCell(item.Status),
 				formatBinaryInt64Ptr(item.AllocatedBytes, locale),
+				formatBinaryInt64Ptr(item.PrivateBytes, locale),
 			)
 		}
 		b.WriteByte('\n')
@@ -629,16 +635,17 @@ func writef(b *strings.Builder, format string, args ...any) {
 }
 
 func writeAreaTable(b *strings.Builder, l mdLabels, locale string, items []ObservationItem) {
-	writef(b, "| %s | %s | %s | %s | %s |\n",
-		l.colPath, l.colCategory, l.colRisk, l.colStatus, l.colAllocated)
-	b.WriteString("| --- | --- | --- | --- | --- |\n")
+	writef(b, "| %s | %s | %s | %s | %s | %s |\n",
+		l.colPath, l.colCategory, l.colRisk, l.colStatus, l.colAllocated, l.colPrivate)
+	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 	for _, item := range items {
-		writef(b, "| %s | %s | %s | %s | %s |\n",
+		writef(b, "| %s | %s | %s | %s | %s | %s |\n",
 			escapeTableCell(item.Path),
 			escapeTableCell(item.Category),
 			escapeTableCell(item.Risk),
 			escapeTableCell(item.Status),
 			formatBinaryInt64Ptr(item.AllocatedBytes, locale),
+			formatBinaryInt64Ptr(item.PrivateBytes, locale),
 		)
 	}
 	b.WriteByte('\n')

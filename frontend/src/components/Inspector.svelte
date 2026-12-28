@@ -8,7 +8,9 @@
     formatRiskLabel,
     formatStatusShort,
     getCriticalWarning,
-    isAttentionStatus
+    hasSharedApfsBlocks,
+    isAttentionStatus,
+    sharedApfsBytes
   } from "../lib/format";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation } from "../lib/types";
@@ -46,6 +48,9 @@
       observation.allocatedBytes != null &&
       observation.logicalBytes > observation.allocatedBytes
   );
+
+  let sharedBlocks = $derived(observation != null && hasSharedApfsBlocks(observation));
+  let sharedBytes = $derived(observation != null ? sharedApfsBytes(observation) : 0);
 
   let ageLabel = $derived(
     observation && observation.modTimeUnix > 0
@@ -91,6 +96,17 @@
       </div>
 
       <div class="kv">
+        <div class="kv-label">{t("insp.privateLabel")}</div>
+        <div class="kv-val mono" class:warn-val={sharedBlocks}>
+          {needsAttention
+            ? "—"
+            : obs.privateBytes != null
+              ? formatBinaryBytes(obs.privateBytes, locale)
+              : "—"}
+        </div>
+      </div>
+
+      <div class="kv kv-wide">
         <div class="kv-label">{t("insp.logicalLabel")}</div>
         <div class="kv-val mono">
           {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes, locale) : "—"}
@@ -152,6 +168,15 @@
           {t("insp.sparseDetail", {
             logical: formatBinaryBytes(obs.logicalBytes, locale),
             allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+          })}
+        </div>
+      {/if}
+      {#if sharedBlocks}
+        <div class="callout-detail">
+          {t("insp.sharedApfsDetail", {
+            shared: formatBinaryBytes(sharedBytes, locale),
+            allocated: formatBinaryBytes(obs.allocatedBytes, locale),
+            private: formatBinaryBytes(obs.privateBytes, locale)
           })}
         </div>
       {/if}
@@ -286,6 +311,10 @@
     border-radius: 6px;
     padding: 8px 10px;
     min-width: 0;
+  }
+
+  .kv-wide {
+    grid-column: 1 / -1;
   }
 
   .kv-label {

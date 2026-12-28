@@ -214,6 +214,7 @@ export namespace scanner {
 	    detail: string;
 	    allocatedBytes?: number | null;
 	    logicalBytes?: number | null;
+	    privateBytes?: number | null;
 	    hardLinks: number;
 	    app: string;
 	    modTimeUnix: number;
@@ -242,6 +243,7 @@ export namespace scanner {
 	        this.detail = source["detail"];
 	        this.allocatedBytes = source["allocatedBytes"];
 	        this.logicalBytes = source["logicalBytes"];
+	        this.privateBytes = source["privateBytes"];
 	        this.hardLinks = source["hardLinks"];
 	        this.app = source["app"];
 	        this.modTimeUnix = source["modTimeUnix"];

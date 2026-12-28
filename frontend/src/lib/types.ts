@@ -44,6 +44,7 @@ export interface Observation {
   detail: string;
   allocatedBytes: number | null;
   logicalBytes: number | null;
+  privateBytes?: number | null;
   hardLinks: number;
   app: string;
   modTimeUnix: number;

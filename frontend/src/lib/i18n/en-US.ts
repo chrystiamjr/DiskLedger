@@ -106,6 +106,9 @@ export const enUS = {
   "list.subHardlink": "duplicate hard link",
   "list.subSymlink": "symlink skipped",
   "list.subMount": "other volume skipped",
+  "list.reclaimableShort": "{size} freeable",
+  "list.reclaimableTitle":
+    "Private / immediately reclaimable on APFS (shared blocks from clones or local snapshots excluded)",
   "list.footerEmpty": "Select eligible items to move to reversible Quarantine.",
   "list.footerNote": "APFS · read-only until you act",
   "list.footerSelected": "{count} selected · {size} allocated",
@@ -118,6 +121,7 @@ export const enUS = {
   "insp.empty":
     "Select a row to inspect the full path, allocated vs. logical bytes, and the safest action available.",
   "insp.allocatedLabel": "Allocated on disk",
+  "insp.privateLabel": "Private / Reclaimable",
   "insp.logicalLabel": "Logical size",
   "insp.riskLabel": "Risk",
   "insp.modeLabel": "Mode",
@@ -131,6 +135,8 @@ export const enUS = {
   "insp.guidanceLabel": "Guidance:",
   "insp.sparseDetail":
     "Sparse file: logical size ({logical}) exceeds allocated blocks ({allocated}). Only allocated blocks consume disk space.",
+  "insp.sharedApfsDetail":
+    "Shared APFS blocks: {shared} of {allocated} are retained by clones or local snapshots; deleting now would immediately free about {private}.",
   "insp.apfsNote":
     "On APFS, allocated space does not guarantee immediate recovery when deleted (clones, local snapshots, and hard links can retain blocks).",
   "insp.guidedCmdLabel": "Read-only inspection command",
