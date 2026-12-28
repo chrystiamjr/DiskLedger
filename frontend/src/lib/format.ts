@@ -404,8 +404,35 @@ export interface CriticalWarning {
   safeAlternative?: string;
 }
 
+export function isVirtualDiskItem(
+  obs: Pick<Observation, "category" | "kind" | "hintKey">
+): boolean {
+  return (
+    obs.category === "virtual_disk" &&
+    obs.kind !== "mount" &&
+    obs.hintKey !== "hint.orbstack_mount"
+  );
+}
+
+export function isMeaningfullySparse(
+  obs: Pick<Observation, "logicalBytes" | "allocatedBytes">,
+  locale: Locale = "pt-BR"
+): boolean {
+  if (
+    obs.logicalBytes == null ||
+    obs.allocatedBytes == null ||
+    obs.logicalBytes <= obs.allocatedBytes
+  ) {
+    return false;
+  }
+  return (
+    formatBinaryBytes(obs.logicalBytes, locale) !== formatBinaryBytes(obs.allocatedBytes, locale)
+  );
+}
+
 export function isCriticalProtected(obs: Observation): boolean {
   if (obs.eligible) return false;
+  if (obs.kind === "mount" || obs.hintKey === "hint.orbstack_mount") return false;
   return (
     obs.category === "virtual_disk" ||
     obs.category === "system" ||
@@ -421,11 +448,44 @@ export function getCriticalWarning(
   if (!isCriticalProtected(obs)) return null;
 
   const lowerPath = obs.path.toLowerCase();
-  if (lowerPath.endsWith("/docker.raw") || lowerPath.includes("/com.docker.docker")) {
+  if (
+    obs.hintKey === "hint.docker_disk" ||
+    lowerPath.endsWith("/docker.raw") ||
+    lowerPath.includes("/com.docker.docker")
+  ) {
     return {
       title: translate(locale, "warn.docker.title"),
       reason: translate(locale, "warn.docker.reason"),
       safeAlternative: translate(locale, "warn.docker.safe")
+    };
+  }
+
+  if (
+    obs.hintKey === "hint.orbstack_disk" ||
+    lowerPath.includes("huaq24hbr6.dev.orbstack") ||
+    lowerPath.includes("group.dev.orbstack") ||
+    lowerPath.includes("/.orbstack") ||
+    lowerPath.endsWith("/orbstack.img") ||
+    lowerPath.endsWith("/data.img.raw")
+  ) {
+    return {
+      title: translate(locale, "warn.orbstack.title"),
+      reason: translate(locale, "warn.orbstack.reason"),
+      safeAlternative: translate(locale, "warn.orbstack.safe")
+    };
+  }
+
+  if (
+    obs.hintKey === "hint.colima_disk" ||
+    obs.hintKey === "hint.lima_disk" ||
+    lowerPath.includes("/.colima") ||
+    lowerPath.includes("/.lima") ||
+    lowerPath.endsWith("/diffdisk")
+  ) {
+    return {
+      title: translate(locale, "warn.colima.title"),
+      reason: translate(locale, "warn.colima.reason"),
+      safeAlternative: translate(locale, "warn.colima.safe")
     };
   }
 
@@ -456,6 +516,59 @@ export function getCriticalWarning(
       title: translate(locale, "warn.backups.title"),
       reason: translate(locale, "warn.backups.reason"),
       safeAlternative: translate(locale, "warn.backups.safe")
+    };
+  }
+
+  return null;
+}
+
+export interface RuntimeNotice {
+  severity: "info" | "warn";
+  title: string;
+  reason: string;
+  safeAlternative: string;
+}
+
+export function getRuntimeNotice(
+  obs: Pick<Observation, "category" | "kind" | "hintKey" | "path">,
+  locale: Locale = "pt-BR"
+): RuntimeNotice | null {
+  const lowerPath = obs.path.toLowerCase();
+
+  if (
+    obs.hintKey === "hint.orbstack_mount" ||
+    (obs.kind === "mount" && lowerPath.endsWith("/orbstack"))
+  ) {
+    return {
+      severity: "warn",
+      title: translate(locale, "warn.orbstack_mount.title"),
+      reason: translate(locale, "warn.orbstack_mount.reason"),
+      safeAlternative: translate(locale, "warn.orbstack_mount.safe")
+    };
+  }
+
+  if (
+    obs.hintKey === "hint.xcode_derived_data" ||
+    lowerPath.includes("/library/developer/xcode/deriveddata")
+  ) {
+    return {
+      severity: "info",
+      title: translate(locale, "warn.xcode_derived.title"),
+      reason: translate(locale, "warn.xcode_derived.reason"),
+      safeAlternative: translate(locale, "warn.xcode_derived.safe")
+    };
+  }
+
+  if (
+    obs.category === "simulators" ||
+    obs.hintKey === "hint.simulators" ||
+    obs.hintKey === "hint.simulators_runtimes"
+  ) {
+    return {
+      severity: "info",
+      title: translate(locale, "warn.xcode_simulators.title"),
+      reason: translate(locale, "warn.xcode_simulators.reason"),
+      safeAlternative: translate(locale, "warn.xcode_simulators.safe")
     };
   }
 

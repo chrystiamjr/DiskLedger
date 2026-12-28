@@ -301,6 +301,14 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	lmStudioLegacyDir := filepath.Join(home, ".cache", "lm-studio")
 	torchDir := filepath.Join(home, ".cache", "torch", "hub")
 
+	// Synthetic container runtimes (OrbStack sparse data.img + ~/OrbStack mount, Colima diffdisk)
+	// and Xcode (DerivedData + CoreSimulator) for ENV-53 guided detail verification.
+	orbDataImg := filepath.Join(home, "Library", "Group Containers", "HUAQ24HBR6.dev.orbstack", "data", "data.img")
+	orbMountDir := filepath.Join(home, "OrbStack")
+	colimaDiffDisk := filepath.Join(home, ".colima", "_lima", "default", "diffdisk")
+	xcodeDerivedProj := filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData", "DemoApp-abc", "build.o")
+	coreSimDevice := filepath.Join(home, "Library", "Developer", "CoreSimulator", "Devices", "sim-1", "device.plist")
+
 	for _, dir := range []string{
 		filepath.Dir(dockerRaw),
 		gitDir,
@@ -310,12 +318,47 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		lmStudioDir,
 		lmStudioLegacyDir,
 		torchDir,
+		filepath.Dir(orbDataImg),
+		filepath.Join(orbMountDir, "docker"),
+		filepath.Dir(colimaDiffDisk),
+		filepath.Dir(xcodeDerivedProj),
+		filepath.Dir(coreSimDevice),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return scenarioReport{}, err
 		}
 	}
-	if err := os.WriteFile(dockerRaw, []byte("docker-virtual-disk-bytes"), 0o644); err != nil {
+	createSparseFile := func(path string, logicalBytes int64) error {
+		f, err := os.Create(path)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write([]byte("sparse-vm-disk-header")); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Truncate(logicalBytes); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	}
+	if err := createSparseFile(dockerRaw, 16*1024*1024); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := createSparseFile(orbDataImg, 32*1024*1024); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := createSparseFile(colimaDiffDisk, 16*1024*1024); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := os.WriteFile(filepath.Join(orbMountDir, "docker", "live-mount-entry"), make([]byte, 16*1024), 0o644); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := os.WriteFile(xcodeDerivedProj, make([]byte, 24*1024), 0o644); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := os.WriteFile(coreSimDevice, make([]byte, 12*1024), 0o644); err != nil {
 		return scenarioReport{}, err
 	}
 	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
@@ -355,6 +398,10 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	})
 
 	_, dockerErr := app.StageToQuarantine([]string{dockerRaw})
+	_, orbErr := app.StageToQuarantine([]string{orbDataImg})
+	_, orbMountErr := app.StageToQuarantine([]string{orbMountDir})
+	_, colimaErr := app.StageToQuarantine([]string{colimaDiffDisk})
+	_, derivedErr := app.StageToQuarantine([]string{filepath.Dir(xcodeDerivedProj)})
 	_, gitErr := app.StageToQuarantine([]string{gitDir})
 	_, symlinkErr := app.StageToQuarantine([]string{symlinkFile})
 	_, hfBlobErr := app.StageToQuarantine([]string{hfBlobFile})
@@ -363,6 +410,18 @@ func runBadPath(outDir string) (scenarioReport, error) {
 
 	if !errors.Is(dockerErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Docker.raw, got %v", dockerErr)
+	}
+	if !errors.Is(orbErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for OrbStack data.img, got %v", orbErr)
+	}
+	if !errors.Is(orbMountErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for ~/OrbStack mount, got %v", orbMountErr)
+	}
+	if !errors.Is(colimaErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Colima diffdisk, got %v", colimaErr)
+	}
+	if !errors.Is(derivedErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Xcode DerivedData, got %v", derivedErr)
 	}
 	if !errors.Is(gitErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for .git, got %v", gitErr)
@@ -438,6 +497,52 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		}
 	}
 
+	// Verify full scan discovers synthetic container runtimes (Docker, OrbStack, ~/OrbStack 0-byte mount, Colima)
+	// and Xcode (CoreSimulator, DerivedData) strictly read-only / guided with sparse logical vs allocated metrics.
+	runtimeEm := newCaptureEmitter()
+	runtimeApp := bridge.NewAppWithOptions(bridge.Options{
+		HomeDir:      home,
+		StateDir:     stateDir,
+		SettingsPath: settingsPath,
+		VolumePath:   home,
+		Emitter:      runtimeEm,
+	})
+	runtimeSettings := config.DefaultSettings(home)
+	runtimeSettings.Presets = config.PresetToggles{Docker: true, Simulators: true}
+	if _, err := runtimeApp.SaveSettings(runtimeSettings); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := runtimeApp.StartFullScan(); err != nil {
+		return scenarioReport{}, err
+	}
+	runtimeDone, err := runtimeEm.waitDone(15 * time.Second)
+	if err != nil || runtimeDone.Error != "" || runtimeDone.Cancelled {
+		return scenarioReport{}, fmt.Errorf("container/xcode scan failed: done=%+v err=%v", runtimeDone, err)
+	}
+	runtimeObservations := runtimeEm.snapshotObservations()
+	foundOrbMountZero := false
+	foundOrbSparse := false
+	for _, obs := range runtimeObservations {
+		if obs.Eligible {
+			return scenarioReport{}, fmt.Errorf("container/xcode observation unexpectedly eligible: %+v", obs)
+		}
+		if obs.HintKey == "hint.orbstack_mount" {
+			if obs.Kind != "mount" || obs.Status != scanner.StatusSkippedMount || obs.AllocatedBytes == nil || *obs.AllocatedBytes != 0 {
+				return scenarioReport{}, fmt.Errorf("~/OrbStack observation violated 0-byte mount contract: %+v", obs)
+			}
+			foundOrbMountZero = true
+		}
+		if obs.HintKey == "hint.orbstack_disk" {
+			if obs.LogicalBytes == nil || obs.AllocatedBytes == nil || *obs.LogicalBytes <= *obs.AllocatedBytes {
+				return scenarioReport{}, fmt.Errorf("OrbStack disk expected logical > allocated: %+v", obs)
+			}
+			foundOrbSparse = true
+		}
+	}
+	if !foundOrbMountZero || !foundOrbSparse {
+		return scenarioReport{}, fmt.Errorf("missing expected OrbStack observations: mount=%v sparse=%v", foundOrbMountZero, foundOrbSparse)
+	}
+
 	// Stage eligible file, recreate original path with new content, and verify Restore refuses overwrite.
 	staged, err := app.StageToQuarantine([]string{eligibleFile})
 	if err != nil || len(staged) != 1 {
@@ -484,6 +589,7 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		"homeDir":             home,
 		"observations":        observations,
 		"aiObservations":      aiObservations,
+		"runtimeObservations": runtimeObservations,
 		"hfDrillPath":         hfHubDir,
 		"hfDrillObservations": hfDrillObservations,
 		"quarantine":          remaining,
@@ -492,6 +598,9 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	}
 	if err := writeJSON(filepath.Join(outDir, "filesystem-state.json"), map[string]any{
 		"docker_raw_intact":         fileExists(dockerRaw),
+		"orbstack_data_intact":      fileExists(orbDataImg),
+		"colima_diffdisk_intact":    fileExists(colimaDiffDisk),
+		"xcode_derived_intact":      fileExists(xcodeDerivedProj),
 		"git_dir_intact":            fileExists(filepath.Join(gitDir, "HEAD")),
 		"symlink_intact":            fileExists(symlinkFile),
 		"hf_blob_intact":            fileExists(hfBlobFile),
@@ -507,13 +616,18 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		Status:   "passed",
 		Observed: "rejected_protected",
 		Checks: map[string]any{
-			"docker_rejected":            errors.Is(dockerErr, quarantine.ErrNotEligible),
-			"git_rejected":               errors.Is(gitErr, quarantine.ErrNotEligible),
-			"symlink_rejected":           errors.Is(symlinkErr, quarantine.ErrNotEligible),
-			"hf_hub_partial_rejected":    errors.Is(hfBlobErr, quarantine.ErrNotEligible) && errors.Is(hfModelErr, quarantine.ErrNotEligible),
-			"hf_hub_parent_rejected":     errors.Is(dotCacheErr, quarantine.ErrNotEligible),
-			"ai_radar_observations":      len(aiObservations),
-			"restore_collision_rejected": errors.Is(collisionErr, quarantine.ErrDestinationExists),
+			"docker_rejected":             errors.Is(dockerErr, quarantine.ErrNotEligible),
+			"orbstack_disk_rejected":      errors.Is(orbErr, quarantine.ErrNotEligible),
+			"orbstack_mount_rejected":     errors.Is(orbMountErr, quarantine.ErrNotEligible),
+			"colima_diffdisk_rejected":    errors.Is(colimaErr, quarantine.ErrNotEligible),
+			"xcode_derived_rejected":      errors.Is(derivedErr, quarantine.ErrNotEligible),
+			"git_rejected":                errors.Is(gitErr, quarantine.ErrNotEligible),
+			"symlink_rejected":            errors.Is(symlinkErr, quarantine.ErrNotEligible),
+			"hf_hub_partial_rejected":     errors.Is(hfBlobErr, quarantine.ErrNotEligible) && errors.Is(hfModelErr, quarantine.ErrNotEligible),
+			"hf_hub_parent_rejected":      errors.Is(dotCacheErr, quarantine.ErrNotEligible),
+			"ai_radar_observations":       len(aiObservations),
+			"runtime_guided_observations": len(runtimeObservations),
+			"restore_collision_rejected":  errors.Is(collisionErr, quarantine.ErrDestinationExists),
 		},
 	}
 	if err := writeJSON(filepath.Join(outDir, "report.json"), rep); err != nil {

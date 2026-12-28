@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,12 +70,20 @@ export function checkTranslations({ enSource, ptSource, goClassifySource }) {
   };
 }
 
+function readClassifySources(root) {
+  const dir = resolve(root, "internal/classify");
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
+    .sort();
+  return files.map((f) => readFileSync(resolve(dir, f), "utf8")).join("\n");
+}
+
 function main() {
   const root = process.cwd();
   const res = checkTranslations({
     enSource: readFileSync(resolve(root, "frontend/src/lib/i18n/en-US.ts"), "utf8"),
     ptSource: readFileSync(resolve(root, "frontend/src/lib/i18n/pt-BR.ts"), "utf8"),
-    goClassifySource: readFileSync(resolve(root, "internal/classify/classify.go"), "utf8")
+    goClassifySource: readClassifySources(root)
   });
   if (!res.ok) {
     console.error("Translation parity check failed:");

@@ -25,9 +25,12 @@ import {
   formatSnapshotDate,
   formatObservationHint,
   isCriticalProtected,
+  isMeaningfullySparse,
+  isVirtualDiskItem,
   getCriticalWarning,
   getGuidedCommands,
-  getAiModelNotice
+  getAiModelNotice,
+  getRuntimeNotice
 } from "./format";
 import type { Observation } from "./types";
 
@@ -548,5 +551,115 @@ describe("AI/LLM guided commands and guardrail notices", () => {
         path: "/Users/alice/.cache/other"
       })
     ).toBeNull();
+  });
+});
+
+describe("Container runtimes (Docker, OrbStack, Colima/Lima) and Xcode notices", () => {
+  it("distinguishes VM disks from ~/OrbStack 0-byte virtual mount", () => {
+    const orbDisk = makeObs({
+      path: "/Users/alice/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img",
+      kind: "file",
+      category: "virtual_disk",
+      actionMode: "guided",
+      eligible: false,
+      hintKey: "hint.orbstack_disk"
+    });
+    const orbMount = makeObs({
+      path: "/Users/alice/OrbStack",
+      kind: "mount",
+      status: "skipped_mount",
+      category: "virtual_disk",
+      actionMode: "readonly",
+      eligible: false,
+      allocatedBytes: 0,
+      logicalBytes: 0,
+      hintKey: "hint.orbstack_mount"
+    });
+    const colimaDisk = makeObs({
+      path: "/Users/alice/.colima/_lima/default/diffdisk",
+      kind: "file",
+      category: "virtual_disk",
+      actionMode: "guided",
+      eligible: false,
+      hintKey: "hint.colima_disk"
+    });
+
+    expect(isVirtualDiskItem(orbDisk)).toBe(true);
+    expect(isCriticalProtected(orbDisk)).toBe(true);
+    const orbWarnPt = getCriticalWarning(orbDisk, "pt-BR");
+    expect(orbWarnPt?.title).toContain("OrbStack");
+    expect(orbWarnPt?.reason).toContain("8 TB");
+    const orbWarnEn = getCriticalWarning(orbDisk, "en-US");
+    expect(orbWarnEn?.reason).toContain("8 TB");
+
+    expect(isVirtualDiskItem(orbMount)).toBe(false);
+    expect(isCriticalProtected(orbMount)).toBe(false);
+    expect(getCriticalWarning(orbMount, "pt-BR")).toBeNull();
+    const mountNotice = getRuntimeNotice(orbMount, "pt-BR");
+    expect(mountNotice?.severity).toBe("warn");
+    expect(mountNotice?.title).toContain("0 B");
+    expect(mountNotice?.reason).toContain("~/OrbStack");
+    const mountNoticeEn = getRuntimeNotice(
+      { category: "virtual_disk", kind: "mount", path: "/Users/alice/OrbStack" },
+      "en-US"
+    );
+    expect(mountNoticeEn?.severity).toBe("warn");
+    expect(mountNoticeEn?.reason).toContain("0 bytes");
+
+    expect(isVirtualDiskItem(colimaDisk)).toBe(true);
+    expect(isCriticalProtected(colimaDisk)).toBe(true);
+    const colimaWarn = getCriticalWarning(colimaDisk, "en-US");
+    expect(colimaWarn?.title).toContain("Colima");
+    expect(colimaWarn?.reason).toContain("diffdisk");
+    expect(colimaWarn?.safeAlternative).toContain("colima delete");
+  });
+
+  it("returns guided runtime notices for Xcode DerivedData and CoreSimulator", () => {
+    const derivedNotice = getRuntimeNotice(
+      {
+        category: "developer_tools",
+        kind: "directory",
+        hintKey: "hint.xcode_derived_data",
+        path: "/Users/alice/Library/Developer/Xcode/DerivedData"
+      },
+      "pt-BR"
+    );
+    expect(derivedNotice?.severity).toBe("info");
+    expect(derivedNotice?.title).toContain("DerivedData");
+    expect(derivedNotice?.safeAlternative).toContain("du -sh");
+
+    const simNotice = getRuntimeNotice(
+      {
+        category: "simulators",
+        kind: "directory",
+        hintKey: "hint.simulators",
+        path: "/Users/alice/Library/Developer/CoreSimulator"
+      },
+      "en-US"
+    );
+    expect(simNotice?.severity).toBe("info");
+    expect(simNotice?.safeAlternative).toContain("xcrun simctl delete unavailable");
+
+    expect(
+      getRuntimeNotice({
+        category: "cache_location",
+        kind: "directory",
+        path: "/Users/alice/.npm/_cacache"
+      })
+    ).toBeNull();
+  });
+
+  it("only flags sparse notice when logical and allocated sizes visibly differ", () => {
+    // 3.04 GiB vs 3.04 GiB + 1 MiB both format to "3,0 GiB" -> not meaningfully sparse
+    const gib = 1024 ** 3;
+    expect(
+      isMeaningfullySparse({ allocatedBytes: 3 * gib + 40 * 1024 * 1024, logicalBytes: 3 * gib + 41 * 1024 * 1024 }, "pt-BR")
+    ).toBe(false);
+    // 8 TiB vs 6.5 MiB (OrbStack data.img.raw) -> meaningfully sparse
+    expect(
+      isMeaningfullySparse({ allocatedBytes: 6.5 * 1024 * 1024, logicalBytes: 8 * 1024 ** 4 }, "pt-BR")
+    ).toBe(true);
+    expect(isMeaningfullySparse({ allocatedBytes: null, logicalBytes: 1024 }, "en-US")).toBe(false);
+    expect(isMeaningfullySparse({ allocatedBytes: 2048, logicalBytes: 1024 }, "en-US")).toBe(false);
   });
 });

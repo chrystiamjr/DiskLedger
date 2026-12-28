@@ -82,22 +82,22 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	var guidedList []string
 	var aiMatch AIMatch
 	matchedAI := false
+	var guidedMatch GuidedMatch
+	matchedGuided := false
 
 	switch {
 	case hasSegment(cleanPath, ".git"):
 		cat = RepositoryMetadata
-	case hasSegment(cleanPath, "Library/Containers/com.docker.docker") || strings.HasSuffix(cleanPath, "/Docker.raw"):
-		cat = VirtualDisk
-		guided = "docker system df"
+	case func() bool {
+		guidedMatch, matchedGuided = MatchContainerOrXcodePath(cleanPath, cleanHome)
+		return matchedGuided && guidedMatch.Runtime != RuntimeXcodeDerivedData
+	}():
+		cat = guidedMatch.Category
+		risk = RiskHigh
+		guided = guidedMatch.GuidedCommand
+		guidedList = append([]string(nil), guidedMatch.GuidedCommands...)
 	case strings.HasSuffix(cleanPath, ".qcow2"):
 		cat = VirtualDisk
-	case hasSegment(cleanPath, "CoreSimulator"):
-		cat = Simulators
-		if hasPrefixDir(cleanPath, "/Library/Developer/CoreSimulator") {
-			guided = "xcrun simctl runtime list"
-		} else {
-			guided = "xcrun simctl list devices unavailable"
-		}
 	case matchesAnyPrefixDir(cleanPath, systemPrefixes):
 		cat = System
 	case func() bool {
@@ -108,6 +108,11 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 		risk = RiskHigh
 		guided = aiMatch.GuidedCommand
 		guidedList = append([]string(nil), aiMatch.GuidedCommands...)
+	case matchedGuided && guidedMatch.Runtime == RuntimeXcodeDerivedData:
+		cat = guidedMatch.Category
+		risk = RiskHigh
+		guided = guidedMatch.GuidedCommand
+		guidedList = append([]string(nil), guidedMatch.GuidedCommands...)
 	case hasSegment(cleanPath, "Library/Developer"):
 		cat = DeveloperTools
 	case hasAnySegment(cleanPath, ".npm", ".cache", ".pub-cache", "Library/Caches"):
@@ -138,7 +143,10 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	}
 
 	hint, hintKey := hintFor(cleanPath, cat)
-	if matchedAI && aiMatch.HintKey != "" {
+	if matchedGuided && guidedMatch.HintKey != "" {
+		hint = guidedMatch.Hint
+		hintKey = guidedMatch.HintKey
+	} else if matchedAI && aiMatch.HintKey != "" {
 		hint = aiMatch.Hint
 		hintKey = aiMatch.HintKey
 	}

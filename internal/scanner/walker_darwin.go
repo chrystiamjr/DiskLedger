@@ -92,7 +92,7 @@ func bulkRequestAttrSpec(mode walkMode) darwinAttrSpec {
 				attrCmnFileID |
 				attrCmnError,
 			dir:  attrDirMountStatus,
-			file: attrFileAllocSize,
+			file: attrFileAllocSize | attrFileDataLength,
 			fork: attrCmnExtPrivateSize,
 		}
 	}

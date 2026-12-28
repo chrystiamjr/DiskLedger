@@ -10,8 +10,11 @@
     getAiModelNotice,
     getCriticalWarning,
     getGuidedCommands,
+    getRuntimeNotice,
     hasSharedApfsBlocks,
     isAttentionStatus,
+    isMeaningfullySparse,
+    isVirtualDiskItem,
     sharedApfsBytes
   } from "../lib/format";
   import { translate, type MessageKey } from "../lib/i18n";
@@ -44,12 +47,7 @@
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
-  let isSparse = $derived(
-    observation != null &&
-      observation.logicalBytes != null &&
-      observation.allocatedBytes != null &&
-      observation.logicalBytes > observation.allocatedBytes
-  );
+  let isSparse = $derived(observation != null && isMeaningfullySparse(observation, locale));
 
   let sharedBlocks = $derived(observation != null && hasSharedApfsBlocks(observation));
   let sharedBytes = $derived(observation != null ? sharedApfsBytes(observation) : 0);
@@ -62,6 +60,8 @@
 
   let criticalWarning = $derived(observation ? getCriticalWarning(observation, locale) : null);
   let aiModelNotice = $derived(observation ? getAiModelNotice(observation, locale) : null);
+  let runtimeNotice = $derived(observation ? getRuntimeNotice(observation, locale) : null);
+  let isVmDisk = $derived(observation != null && isVirtualDiskItem(observation));
   let guidedCommands = $derived(observation ? getGuidedCommands(observation) : []);
 </script>
 
@@ -91,7 +91,9 @@
 
     <div class="kv-grid">
       <div class="kv">
-        <div class="kv-label">{t("insp.allocatedLabel")}</div>
+        <div class="kv-label">
+          {isVmDisk ? t("insp.allocatedBlocksLabel") : t("insp.allocatedLabel")}
+        </div>
         <div class="kv-val mono" class:warn-val={needsAttention}>
           {needsAttention
             ? formatStatusShort(obs.status, locale)
@@ -111,7 +113,9 @@
       </div>
 
       <div class="kv kv-wide">
-        <div class="kv-label">{t("insp.logicalLabel")}</div>
+        <div class="kv-label">
+          {isVmDisk ? t("insp.logicalLimitLabel") : t("insp.logicalLabel")}
+        </div>
         <div class="kv-val mono">
           {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes, locale) : "—"}
         </div>
@@ -166,6 +170,16 @@
       </div>
     {/if}
 
+    {#if runtimeNotice}
+      <div class="callout" class:warn={runtimeNotice.severity === "warn"}>
+        <div><strong>{runtimeNotice.title}</strong></div>
+        <div class="callout-detail">{runtimeNotice.reason}</div>
+        <div class="callout-detail">
+          <strong>{t("insp.safeAlternativeLabel")}</strong> {runtimeNotice.safeAlternative}
+        </div>
+      </div>
+    {/if}
+
     {#if obs.status === "permission_denied"}
       <div class="callout warn">
         <strong>{t("insp.tccTitle")}</strong> {t("insp.tccBody")}
@@ -179,10 +193,15 @@
       {/if}
       {#if isSparse}
         <div class="callout-detail">
-          {t("insp.sparseDetail", {
-            logical: formatBinaryBytes(obs.logicalBytes, locale),
-            allocated: formatBinaryBytes(obs.allocatedBytes, locale)
-          })}
+          {isVmDisk
+            ? t("insp.sparseVmDetail", {
+                logical: formatBinaryBytes(obs.logicalBytes, locale),
+                allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+              })
+            : t("insp.sparseDetail", {
+                logical: formatBinaryBytes(obs.logicalBytes, locale),
+                allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+              })}
         </div>
       {/if}
       {#if sharedBlocks}

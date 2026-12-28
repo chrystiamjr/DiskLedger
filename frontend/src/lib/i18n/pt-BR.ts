@@ -124,8 +124,10 @@ export const ptBR: Record<MessageKey, string> = {
   "insp.empty":
     "Selecione uma linha para inspecionar o caminho completo, bytes alocados vs. lógicos e a ação segura disponível.",
   "insp.allocatedLabel": "Alocado em disco",
+  "insp.allocatedBlocksLabel": "Blocos alocados",
   "insp.privateLabel": "Privado / Liberável",
   "insp.logicalLabel": "Tamanho lógico",
+  "insp.logicalLimitLabel": "Limite lógico",
   "insp.riskLabel": "Risco",
   "insp.modeLabel": "Modo",
   "insp.modified": "Modificado {age}",
@@ -138,6 +140,8 @@ export const ptBR: Record<MessageKey, string> = {
   "insp.guidanceLabel": "Orientação:",
   "insp.sparseDetail":
     "Arquivo esparso: o tamanho lógico ({logical}) excede os blocos alocados ({allocated}). Apenas blocos alocados consomem disco.",
+  "insp.sparseVmDetail":
+    "Disco esparso de VM: o limite lógico ({logical}) é a capacidade virtual máxima, enquanto os blocos alocados ({allocated}) mostram o uso real no SSD.",
   "insp.sharedApfsDetail":
     "Blocos compartilhados no APFS: {shared} de {allocated} estão retidos por clones ou snapshots locais; apagar agora liberaria cerca de {private} imediatamente.",
   "insp.apfsNote":
@@ -242,10 +246,12 @@ export const ptBR: Record<MessageKey, string> = {
   "settings.languageEnUS": "English (US)",
   "settings.languagePtBR": "Português (Brasil)",
   "settings.sectionWhat": "O que pesquisar",
-  "settings.presetDocker": "Docker Desktop",
-  "settings.presetDockerDesc": "~/Library/Containers/com.docker.docker · modo guiado",
-  "settings.presetSimulators": "Simuladores Xcode",
-  "settings.presetSimulatorsDesc": "CoreSimulator do usuário e do sistema · modo guiado",
+  "settings.presetDocker": "Containers (Docker, OrbStack, Colima/Lima)",
+  "settings.presetDockerDesc":
+    "Docker.raw · OrbStack data.img (~8 TB esparso) · mount ~/OrbStack · Colima/Lima diffdisk · modo guiado",
+  "settings.presetSimulators": "Xcode e CoreSimulator",
+  "settings.presetSimulatorsDesc":
+    "CoreSimulator (usuário/sistema) e Xcode DerivedData · modo guiado",
   "settings.presetAiModels": "Modelos e caches de IA / LLM locais",
   "settings.presetAiModelsDesc":
     "Ollama, Hugging Face, LM Studio e PyTorch/MLX · modo somente leitura / guiado",
@@ -382,7 +388,32 @@ export const ptBR: Record<MessageKey, string> = {
   "warn.docker.reason":
     "Contém toda a imagem do disco virtual do Docker Desktop (imagens, containers, volumes e configurações internas). Remover este item manualmente apaga todo o seu ambiente local do Docker.",
   "warn.docker.safe":
-    "Inspecione o uso com `docker system df` e faça a limpeza pelo próprio Docker Desktop ou via CLI do Docker.",
+    "Inspecione o uso com `docker system df` e faça a limpeza pelo Docker Desktop ou com comandos somente para cópia (`docker builder prune`, `docker system prune`).",
+  "warn.orbstack.title": "Disco virtual esparso do OrbStack (data.img) — não apague manualmente",
+  "warn.orbstack.reason":
+    "O OrbStack usa um disco virtual esparso APFS com limite lógico aparente de ~8 TB para crescer sob demanda. Apenas os blocos alocados consomem SSD real; apagar `data.img` destrói containers e máquinas Linux.",
+  "warn.orbstack.safe":
+    "Compare Limite lógico vs. Blocos alocados aqui e limpe via `docker system df`, `orb status`, `docker builder prune` ou `docker system prune`.",
+  "warn.orbstack_mount.title": "Mount virtual do OrbStack (0 B de uso local em disco)",
+  "warn.orbstack_mount.reason":
+    "`~/OrbStack` é um ponto de montagem virtual ao vivo para acessar containers e máquinas Linux no Finder. Ocupa 0 bytes reais no SSD e não é percorrido; o espaço real fica em `data.img` do OrbStack.",
+  "warn.orbstack_mount.safe":
+    "Inspecione os blocos alocados reais em `~/Library/Group Containers/HUAQ24HBR6.dev.orbstack` ou execute `orb status` no Terminal.",
+  "warn.colima.title": "Disco virtual Colima / Lima (diffdisk) — não apague manualmente",
+  "warn.colima.reason":
+    "Colima e Lima armazenam o estado da VM em imagens esparsas `diffdisk` que crescem sob demanda e não encolhem automaticamente após limpeza interna. Apagar `diffdisk` diretamente corrompe a VM.",
+  "warn.colima.safe":
+    "Inspecione com `colima status` / `limactl list`, limpe containers via `docker system prune` ou recrie uma VM limpa com `colima delete`.",
+  "warn.xcode_derived.title": "Xcode DerivedData — detalhamento guiado somente leitura",
+  "warn.xcode_derived.reason":
+    "Armazena artefatos intermediários de build e índices do Xcode. A quarentena direta fica desabilitada aqui para não interferir em builds ativos do Xcode.",
+  "warn.xcode_derived.safe":
+    "Inspecione o tamanho por projeto com `du -sh ~/Library/Developer/Xcode/DerivedData/*` ou limpe manualmente no Xcode / Terminal com o Xcode fechado.",
+  "warn.xcode_simulators.title": "Xcode CoreSimulator — gerencie via xcrun simctl",
+  "warn.xcode_simulators.reason":
+    "Contém dispositivos e runtimes de simuladores gerenciados pelo Xcode. Apagar arquivos manualmente pode deixar metadados corrompidos.",
+  "warn.xcode_simulators.safe":
+    "Inspecione e limpe dispositivos/runtimes não utilizados com comandos `xcrun simctl` apenas para cópia (ex.: `xcrun simctl delete unavailable`).",
   "warn.vm.title": "Disco virtual — não apague manualmente",
   "warn.vm.reason":
     "Este arquivo representa o disco inteiro de uma máquina virtual. Removê-lo diretamente destrói o sistema e os dados da VM.",
@@ -432,8 +463,21 @@ export const ptBR: Record<MessageKey, string> = {
   "hint.pub_cache": "Inspecionar pacotes Dart",
   "hint.dart_server": "Inspecionar dados de análise Dart",
   "hint.local_tools": "Inspecionar ferramentas e ambientes locais",
+  "hint.docker_disk":
+    "Inspecione imagens e cache do Docker com docker system df; nunca apague Docker.raw manualmente",
+  "hint.orbstack_disk":
+    "Disco virtual esparso do OrbStack (data.img): limite lógico aparente de ~8 TB não é uso físico; confira os blocos alocados",
+  "hint.orbstack_mount":
+    "~/OrbStack é um mount virtual de 0 bytes (não ocupa disco local); o uso real fica em data.img do OrbStack",
+  "hint.colima_disk":
+    "Disco de VM Colima/Lima (diffdisk): imagens esparsas não encolhem sozinhas; limpe dentro da VM ou recrie via colima delete",
+  "hint.lima_disk":
+    "Disco virtual de VM Lima (diffdisk): gerencie ou remova a VM via limactl em vez de apagar o disco diretamente",
   "hint.virtual_disk": "Revisar imagens e cache no Docker",
-  "hint.simulators": "Revisar dispositivos e runtimes no Xcode",
+  "hint.simulators": "Revisar dispositivos indisponíveis do simulador Xcode via xcrun simctl",
+  "hint.simulators_runtimes": "Revisar runtimes não utilizados do simulador Xcode via xcrun simctl",
+  "hint.xcode_derived_data":
+    "Cache de build Xcode DerivedData; inspecione projetos ou limpe via comando somente para cópia",
   "hint.cache_artifacts": "Inspecionar pacotes em cache e artefatos de build",
   "hint.developer_tools": "Revisar SDKs e artefatos de build",
   "hint.applications": "Revisar aplicativos que você não usa mais",

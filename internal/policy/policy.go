@@ -99,13 +99,13 @@ func EvaluateWithEnv(path, kind, homeDir string, aiEnv classify.AIEnvConfig) Dec
 	}
 
 	// External-tool-managed areas: block direct quarantine and offer guided inspection.
-	if hasDockerMarker(segments) {
-		return denyGuided("Docker data must be managed in Docker", "docker system df")
+	if gm, ok := classify.MatchContainerOrXcodePath(cleanPath, cleanHome); ok {
+		return denyContainerOrXcode(gm)
 	}
 	if hasQcow2Marker(segments) {
 		return denyGuided("virtual disk image (.qcow2) must be managed in its VM tool", "")
 	}
-	if hasCoreSimulatorMarker(segments) || cls.Category == classify.Simulators {
+	if cls.Category == classify.Simulators {
 		return denyGuided("Xcode CoreSimulator data must be managed with Xcode or simctl", simctlGuidedCommand(cleanPath))
 	}
 	if hasBackupMarker(segments) || cls.Category == classify.Backups {
@@ -245,6 +245,27 @@ func denyGuided(reason, guidedCommand string, guidedCommands ...string) Decision
 	}
 }
 
+func denyContainerOrXcode(gm classify.GuidedMatch) Decision {
+	switch gm.Runtime {
+	case classify.RuntimeOrbStackMount:
+		return denyReadOnly("OrbStack virtual mount (~/OrbStack) is a 0-byte live filesystem mount and cannot be quarantined")
+	case classify.RuntimeDocker:
+		return denyGuided("Docker data and virtual disk (Docker.raw) must be managed in Docker", gm.GuidedCommand, gm.GuidedCommands...)
+	case classify.RuntimeOrbStack:
+		return denyGuided("OrbStack virtual disk (data.img) must be managed in OrbStack or Docker CLI", gm.GuidedCommand, gm.GuidedCommands...)
+	case classify.RuntimeColima:
+		return denyGuided("Colima/Lima virtual disk (diffdisk) must be managed via Colima or Docker CLI", gm.GuidedCommand, gm.GuidedCommands...)
+	case classify.RuntimeLima:
+		return denyGuided("Lima virtual disk (diffdisk) must be managed via limactl", gm.GuidedCommand, gm.GuidedCommands...)
+	case classify.RuntimeCoreSimulatorSystem, classify.RuntimeCoreSimulatorUser:
+		return denyGuided("Xcode CoreSimulator data must be managed with Xcode or simctl", gm.GuidedCommand, gm.GuidedCommands...)
+	case classify.RuntimeXcodeDerivedData:
+		return denyGuided("Xcode DerivedData is read-only here; inspect and clean via Xcode or copy-only Terminal command", gm.GuidedCommand, gm.GuidedCommands...)
+	default:
+		return denyGuided("tool-managed storage must be managed in its native runtime", gm.GuidedCommand, gm.GuidedCommands...)
+	}
+}
+
 func denyAIModel(match classify.AIMatch, cls classify.Result) Decision {
 	primary := match.GuidedCommand
 	cmds := match.GuidedCommands
@@ -352,27 +373,9 @@ func hasExactSegment(segments []string, target string) bool {
 	return false
 }
 
-func hasDockerMarker(segments []string) bool {
-	for _, seg := range segments {
-		if strings.HasPrefix(seg, "com.docker.docker") || strings.EqualFold(seg, "Docker.raw") {
-			return true
-		}
-	}
-	return false
-}
-
 func hasQcow2Marker(segments []string) bool {
 	for _, seg := range segments {
 		if strings.HasSuffix(strings.ToLower(seg), ".qcow2") {
-			return true
-		}
-	}
-	return false
-}
-
-func hasCoreSimulatorMarker(segments []string) bool {
-	for _, seg := range segments {
-		if strings.HasPrefix(seg, "CoreSimulator") {
 			return true
 		}
 	}
@@ -523,21 +526,44 @@ func matchProtectedDescendant(name, fullPath, homeDir string, aiEnv classify.AIE
 		d := denyReadOnly("directory contains protected .git repository metadata")
 		return &d
 	case strings.EqualFold(name, "Docker.raw"):
-		d := denyGuided("directory contains protected Docker.raw virtual disk", "docker system df")
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected Docker.raw virtual disk", gm.GuidedCommand, gm.GuidedCommands...)
 		return &d
 	case strings.HasPrefix(name, "com.docker.docker"):
-		d := denyGuided("directory contains protected com.docker.docker data", "docker system df")
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected com.docker.docker data", gm.GuidedCommand, gm.GuidedCommands...)
+		return &d
+	case strings.HasPrefix(lower, "huaq24hbr6.dev.orbstack"),
+		strings.HasPrefix(lower, "group.dev.orbstack"),
+		lower == ".orbstack",
+		lower == "orbstack.img",
+		lower == "data.img.raw":
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected OrbStack virtual disk data", gm.GuidedCommand, gm.GuidedCommands...)
+		return &d
+	case lower == ".colima":
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected Colima virtual disk data", gm.GuidedCommand, gm.GuidedCommands...)
+		return &d
+	case lower == ".lima", lower == "diffdisk":
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected Lima/Colima diffdisk virtual disk", gm.GuidedCommand, gm.GuidedCommands...)
 		return &d
 	case strings.HasSuffix(lower, ".qcow2"):
 		d := denyGuided("directory contains protected .qcow2 virtual disk", "")
 		return &d
 	case strings.HasPrefix(name, "CoreSimulator"):
-		d := denyGuided("directory contains protected CoreSimulator data", simctlGuidedCommand(fullPath))
+		gm, _ := classify.MatchContainerOrXcodePath(fullPath, homeDir)
+		d := denyGuided("directory contains protected CoreSimulator data", gm.GuidedCommand, gm.GuidedCommands...)
 		return &d
 	case strings.HasSuffix(lower, ".backupbundle"), strings.HasSuffix(lower, ".sparsebundle"):
 		d := denyGuided("directory contains protected backup bundle", "")
 		return &d
 	default:
+		if gm, ok := classify.MatchContainerOrXcodePath(fullPath, homeDir); ok {
+			d := denyContainerOrXcode(gm)
+			return &d
+		}
 		if aiMatch, ok := classify.MatchAIPathWithEnv(fullPath, homeDir, aiEnv); ok {
 			d := denyAIModel(aiMatch, classify.Result{})
 			return &d
