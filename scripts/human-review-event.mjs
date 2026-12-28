@@ -29,6 +29,7 @@ function createGitHubApi(token) {
 
   return {
     getPull: (repo, num) => request(`/repos/${repo}/pulls/${num}`),
+    getCommit: (repo, sha) => request(`/repos/${repo}/commits/${sha}`),
     getComment: (repo, id) => request(`/repos/${repo}/issues/comments/${id}`),
     async listComments(repo, num) {
       const all = [];

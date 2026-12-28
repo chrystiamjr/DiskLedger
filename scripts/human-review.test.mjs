@@ -18,13 +18,21 @@ function makeComment(overrides) {
   };
 }
 
-test("parseReviewCommand accepts only exact bare or SHA commands", () => {
+test("parseReviewCommand accepts bare or SHA commands on first line with optional trailing notes", () => {
   assert.deepEqual(parseReviewCommand("/reviewed"), { action: "approve", sha: null });
   assert.deepEqual(parseReviewCommand(`/reviewed ${HEAD}`), { action: "approve", sha: HEAD });
   assert.deepEqual(parseReviewCommand("/revoke-review"), { action: "revoke", sha: null });
   assert.deepEqual(parseReviewCommand(`/revoke-review ${HEAD}`), { action: "revoke", sha: HEAD });
+  assert.deepEqual(parseReviewCommand("/reviewed\nChecked changelog and E2E"), {
+    action: "approve",
+    sha: null
+  });
+  assert.deepEqual(parseReviewCommand(`/reviewed ${HEAD}\r\nLooks good`), {
+    action: "approve",
+    sha: HEAD
+  });
   assert.equal(parseReviewCommand("/reviewed shortsha"), null);
-  assert.equal(parseReviewCommand("/reviewed\nextra line"), null);
+  assert.equal(parseReviewCommand("Looks good\n/reviewed"), null);
 });
 
 test("bare /reviewed stays pending without immutable binding and approves with exactly one binding", () => {
@@ -69,7 +77,7 @@ test("explicit SHA approves, edited comment and unauthorized author are ignored,
   assert.equal(activeHumanDecision([valid, revoke], HEAD, REVIEWERS).status, "revoked");
 });
 
-test("captureReviewBinding binds fresh PR head on main or control-room and refuses delayed or unauthorized base", async () => {
+test("captureReviewBinding binds when PR updated_at bumps after comment and refuses newer head commit or unauthorized base", async () => {
   const config = {
     version: 1,
     repository: "chrystiamjr/DiskLedger",
@@ -80,19 +88,26 @@ test("captureReviewBinding binds fresh PR head on main or control-room and refus
     number: 2,
     state: "open",
     merged: false,
-    updated_at: "2026-12-16T11:55:00Z",
+    // GitHub commonly bumps pull.updated_at when the /reviewed comment itself is created.
+    updated_at: "2026-12-16T12:00:02Z",
     head: { sha: HEAD },
     base: { ref: "control-room", repo: { full_name: "chrystiamjr/DiskLedger" } }
   };
   const comment = makeComment({
     id: 77,
+    body: "/reviewed\nVerified changelog",
     issue_url: "https://api.github.com/repos/chrystiamjr/DiskLedger/issues/2"
   });
+  const headCommit = {
+    sha: HEAD,
+    commit: { committer: { date: "2026-12-16T11:55:00Z" } }
+  };
 
   const runs = [];
   const api = {
     getComment: async () => comment,
     getPull: async () => pull,
+    getCommit: async () => headCommit,
     listCheckRuns: async () => runs,
     createCheckRun: async (_repo, payload) => {
       runs.push({ ...payload, app: { slug: "github-actions" } });
@@ -108,14 +123,24 @@ test("captureReviewBinding binds fresh PR head on main or control-room and refus
   const decision = await readHumanDecision(api, config, pull, [comment]);
   assert.equal(decision.status, "approved");
 
-  // Delayed event where PR was updated AFTER comment was posted must be refused.
-  const staleApi = {
+  // Commit created AFTER comment was posted must be refused.
+  const newerCommitApi = {
     ...api,
-    getPull: async () => ({ ...pull, updated_at: "2026-12-16T12:05:00Z" }),
+    getCommit: async () => ({
+      sha: HEAD,
+      commit: { committer: { date: "2026-12-16T12:01:00Z" } }
+    }),
     listCheckRuns: async () => []
   };
-  const staleBound = await captureReviewBinding(staleApi, config, pull, event);
-  assert.equal(staleBound, false);
+  assert.equal(await captureReviewBinding(newerCommitApi, config, pull, event), false);
+
+  // HEAD changing mid-flight must be refused.
+  const movedHeadApi = {
+    ...api,
+    getPull: async () => ({ ...pull, head: { sha: OLD } }),
+    listCheckRuns: async () => []
+  };
+  assert.equal(await captureReviewBinding(movedHeadApi, config, pull, event), false);
 
   // Non-configured base branch must be refused.
   const otherBaseApi = {
