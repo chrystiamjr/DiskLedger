@@ -140,6 +140,8 @@ export const enUS = {
   "insp.apfsNote":
     "On APFS, allocated space does not guarantee immediate recovery when deleted (clones, local snapshots, and hard links can retain blocks).",
   "insp.guidedCmdLabel": "Read-only inspection command",
+  "insp.guidedCmdsLabel": "Copy-only guided commands",
+  "insp.copyCmdAria": "Copy command {command}",
   "insp.btnRetrying": "Resuming area (120s)…",
   "insp.btnRetry": "Resume only this area (120s)",
   "insp.permReadOnlyTitle": "Read-only:",
@@ -239,6 +241,9 @@ export const enUS = {
   "settings.presetDockerDesc": "~/Library/Containers/com.docker.docker · guided mode",
   "settings.presetSimulators": "Xcode Simulators",
   "settings.presetSimulatorsDesc": "User and system CoreSimulator · guided mode",
+  "settings.presetAiModels": "Local AI / LLM models & caches",
+  "settings.presetAiModelsDesc":
+    "Ollama, Hugging Face, LM Studio, and PyTorch/MLX · read-only / guided mode",
   "settings.presetApps": "Applications",
   "settings.presetAppsDesc": "/Applications · guided mode",
   "settings.presetBuildCaches": "Build & package caches",
@@ -317,6 +322,7 @@ export const enUS = {
   // Categories, Risk, ActionMode, Status
   "cat.virtual_disk": "Virtual disk",
   "cat.simulators": "Xcode Simulators",
+  "cat.ai_models": "AI / LLM models",
   "cat.developer_tools": "Developer tools",
   "cat.cache_location": "Cache",
   "cat.development_artifacts": "Build artifacts",
@@ -382,8 +388,32 @@ export const enUS = {
   "warn.backups.reason":
     "Contains backup snapshots or archives. Manual deletion can invalidate previous restore points.",
   "warn.backups.safe": "Adjust retention or remove old snapshots through the backup app itself.",
+  "warn.hf_hub.title": "Hugging Face Hub cache — never partially quarantine",
+  "warn.hf_hub.reason":
+    "Hugging Face stores model weights as content-addressed blobs linked by relative symlinks inside snapshots/. Moving individual subfolders or files into quarantine corrupts the cache layout.",
+  "warn.hf_hub.safe":
+    "Inspect and dry-run cleanup in Terminal with `hf cache ls` and `hf cache rm --dry-run`.",
+  "warn.ollama_override.title": "Ollama directory override detected (launchctl setenv)",
+  "warn.ollama_override.reason":
+    "Ollama GUI on macOS reads OLLAMA_MODELS from launchd (`launchctl setenv OLLAMA_MODELS <dir>`), not from shell rc files. Confirm with `launchctl getenv OLLAMA_MODELS` so Terminal `ollama rm` targets the same folder.",
+  "warn.ollama_override.safe":
+    "Inspect models with `ollama list` and remove manually with `ollama rm <model>`.",
+  "warn.ollama_gui.title": "macOS Ollama GUI note (launchctl setenv)",
+  "warn.ollama_gui.reason":
+    "If Ollama GUI uses a custom models directory on macOS, it applies that override via `launchctl setenv OLLAMA_MODELS <dir>`. Check the active directory before deleting models.",
+  "warn.ollama_gui.safe":
+    "Inspect models with `ollama list` and remove manually with `ollama rm <model>`.",
 
   // Backend classify HintKeys
+  "hint.ai_ollama":
+    "Inspect Ollama models with ollama list / ollama rm; check launchctl setenv OLLAMA_MODELS if Ollama GUI uses a custom directory",
+  "hint.ai_ollama_override":
+    "Custom OLLAMA_MODELS directory detected; check launchctl setenv OLLAMA_MODELS for Ollama GUI and manage models with ollama rm",
+  "hint.ai_huggingface":
+    "Inspect Hugging Face / MLX cache with hf cache ls; never partially quarantine inside hub (breaks blobs/symlinks)",
+  "hint.ai_lmstudio": "Inspect local models in LM Studio (read-only)",
+  "hint.ai_pytorch":
+    "Inspect local PyTorch/MLX caches (read-only; MLX models also share Hugging Face Hub)",
   "hint.gradle_wrapper": "Review downloaded Gradle versions",
   "hint.gradle_caches": "Inspect build and dependency caches",
   "hint.npm_npx": "Review npx package installs",

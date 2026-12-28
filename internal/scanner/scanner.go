@@ -63,6 +63,12 @@ func DefaultMacRoots(homeDir string) []string {
 // RootsForSettings returns the deduplicated list of existing non-symlink (or TCC-protected)
 // directories selected by the enabled presets and CustomRoots in s.
 func RootsForSettings(homeDir string, s config.Settings) []string {
+	return RootsForSettingsWithEnv(homeDir, s, classify.ResolveAIEnv(context.Background(), homeDir, nil))
+}
+
+// RootsForSettingsWithEnv returns the deduplicated list of existing non-symlink (or TCC-protected)
+// directories selected by the enabled presets and CustomRoots in s using explicit AI/LLM env overrides.
+func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.AIEnvConfig) []string {
 	if strings.TrimSpace(homeDir) == "" {
 		if h, err := os.UserHomeDir(); err == nil {
 			homeDir = h
@@ -73,7 +79,7 @@ func RootsForSettings(homeDir string, s config.Settings) []string {
 		cleanHome = filepath.Clean(homeDir)
 	}
 
-	candidates := make([]string, 0, 16+len(s.CustomRoots))
+	candidates := make([]string, 0, 24+len(s.CustomRoots))
 	if s.Presets.Docker && cleanHome != "" {
 		candidates = append(candidates, filepath.Join(cleanHome, "Library/Containers/com.docker.docker"))
 	}
@@ -82,6 +88,11 @@ func RootsForSettings(homeDir string, s config.Settings) []string {
 			candidates = append(candidates, filepath.Join(cleanHome, "Library/Developer/CoreSimulator"))
 		}
 		candidates = append(candidates, "/Library/Developer/CoreSimulator")
+	}
+	if s.Presets.AIModels {
+		for _, aiRoot := range classify.ResolveAIRoots(cleanHome, aiEnv) {
+			candidates = append(candidates, aiRoot.Path)
+		}
 	}
 	if s.Presets.BuildCaches && cleanHome != "" {
 		candidates = append(candidates,
@@ -153,7 +164,7 @@ func RootsForSettings(homeDir string, s config.Settings) []string {
 	}
 
 	if len(roots) == 0 && cleanHome != "" && len(s.CustomRoots) == 0 &&
-		(s.Presets.Docker || s.Presets.Simulators || s.Presets.Applications ||
+		(s.Presets.Docker || s.Presets.Simulators || s.Presets.AIModels || s.Presets.Applications ||
 			s.Presets.BuildCaches || s.Presets.UserCaches || s.Presets.PersonalFolders) {
 		return []string{cleanHome}
 	}
@@ -205,6 +216,7 @@ func Overview(
 	)
 
 	emit := func(obs Observation) {
+		obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
 		cbMu.Lock()
 		completed++
 		done := completed
@@ -250,6 +262,7 @@ func Overview(
 					obs = measureRoot(ctx, budgetCtx, areaCtx, job.path, opts.HomeDir)
 					cancelArea()
 				}
+				obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
 				results[job.index] = obs
 				emit(obs)
 			}
@@ -394,7 +407,12 @@ func inspectRootWithWalker(
 	children := make([]childItem, 0, len(entries))
 	for _, entry := range entries {
 		childPath := filepath.Join(cleanRoot, entry.name)
-		cls := classify.Path(childPath, opts.HomeDir)
+		var cls classify.Result
+		if opts.AIEnv != nil {
+			cls = classify.PathWithEnv(childPath, opts.HomeDir, *opts.AIEnv)
+		} else {
+			cls = classify.Path(childPath, opts.HomeDir)
+		}
 		children = append(children, childItem{
 			path:     childPath,
 			name:     entry.name,
@@ -419,6 +437,7 @@ func inspectRootWithWalker(
 		total     = len(children)
 	)
 	emit := func(obs Observation) {
+		obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
 		cbMu.Lock()
 		results = append(results, obs)
 		completed++
@@ -1254,6 +1273,7 @@ func buildObservation(
 		Hint:           cls.Hint,
 		HintKey:        cls.HintKey,
 		GuidedCommand:  dec.GuidedCommand,
+		GuidedCommands: dec.GuidedCommands,
 		Detail:         detail,
 		AllocatedBytes: allocatedBytes,
 		LogicalBytes:   logicalBytes,
@@ -1262,6 +1282,35 @@ func buildObservation(
 		ModTimeUnix:    modTimeUnix,
 		CanDrill:       canDrill,
 	}
+}
+
+func applyAIEnvOverride(obs Observation, homeDir string, aiEnv *classify.AIEnvConfig) Observation {
+	if aiEnv == nil || !aiEnv.HasOverrides() {
+		return obs
+	}
+	cls := classify.PathWithEnv(obs.Path, homeDir, *aiEnv)
+	dec := policy.EvaluateWithEnv(obs.Path, obs.Kind, homeDir, *aiEnv)
+
+	eligible := obs.Eligible && dec.Eligible &&
+		obs.Status != StatusPermissionDenied &&
+		obs.Status != StatusSkippedSymlink &&
+		obs.Status != StatusSkippedMount
+
+	actionMode := dec.Mode
+	if !eligible && actionMode == policy.ModeQuarantine {
+		actionMode = policy.ModeReadOnly
+	}
+
+	obs.Category = cls.Category
+	obs.Risk = cls.Risk
+	obs.ReviewPriority = cls.ReviewPriority
+	obs.ActionMode = actionMode
+	obs.Eligible = eligible
+	obs.Hint = cls.Hint
+	obs.HintKey = cls.HintKey
+	obs.GuidedCommand = dec.GuidedCommand
+	obs.GuidedCommands = dec.GuidedCommands
+	return obs
 }
 
 func obsFromDirResult(dirPath string, res dirMeasureResult, homeDir string) Observation {

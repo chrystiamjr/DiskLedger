@@ -7,7 +7,9 @@
     formatObservationHint,
     formatRiskLabel,
     formatStatusShort,
+    getAiModelNotice,
     getCriticalWarning,
+    getGuidedCommands,
     hasSharedApfsBlocks,
     isAttentionStatus,
     sharedApfsBytes
@@ -59,6 +61,8 @@
   );
 
   let criticalWarning = $derived(observation ? getCriticalWarning(observation, locale) : null);
+  let aiModelNotice = $derived(observation ? getAiModelNotice(observation, locale) : null);
+  let guidedCommands = $derived(observation ? getGuidedCommands(observation) : []);
 </script>
 
 <aside class="inspector" aria-label={t("insp.aria")}>
@@ -152,6 +156,16 @@
       </div>
     {/if}
 
+    {#if aiModelNotice}
+      <div class="callout" class:danger={aiModelNotice.severity === "danger"} class:warn={aiModelNotice.severity === "warn"}>
+        <div><strong>{aiModelNotice.title}</strong></div>
+        <div class="callout-detail">{aiModelNotice.reason}</div>
+        <div class="callout-detail">
+          <strong>{t("insp.safeAlternativeLabel")}</strong> {aiModelNotice.safeAlternative}
+        </div>
+      </div>
+    {/if}
+
     {#if obs.status === "permission_denied"}
       <div class="callout warn">
         <strong>{t("insp.tccTitle")}</strong> {t("insp.tccBody")}
@@ -183,10 +197,30 @@
       <div class="callout-detail">{t("insp.apfsNote")}</div>
     </div>
 
-    {#if obs.actionMode === "guided" && obs.guidedCommand}
+    {#if obs.actionMode === "guided" && guidedCommands.length > 0}
       <div class="cmd-wrap">
-        <div class="cmd-label">{t("insp.guidedCmdLabel")}</div>
-        <div class="cmd-box">{obs.guidedCommand}</div>
+        <div class="cmd-label">
+          {guidedCommands.length > 1 ? t("insp.guidedCmdsLabel") : t("insp.guidedCmdLabel")}
+        </div>
+        {#if guidedCommands.length === 1}
+          <div class="cmd-box">{guidedCommands[0]}</div>
+        {:else}
+          <div class="cmd-list">
+            {#each guidedCommands as cmd (cmd)}
+              <div class="cmd-row">
+                <div class="cmd-box">{cmd}</div>
+                <button
+                  type="button"
+                  class="btn btn-cmd-copy"
+                  aria-label={t("insp.copyCmdAria", { command: cmd })}
+                  onclick={() => onCopyCommand(cmd)}
+                >
+                  {t("insp.btnCopyCmd")}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -222,11 +256,11 @@
           {t("insp.btnReveal")}
         </button>
       {:else if obs.actionMode === "guided"}
-        {#if obs.guidedCommand}
+        {#if guidedCommands.length === 1}
           <button
             type="button"
             class="btn btn-primary"
-            onclick={() => onCopyCommand(obs.guidedCommand)}
+            onclick={() => onCopyCommand(guidedCommands[0])}
           >
             {t("insp.btnCopyCmd")}
           </button>
@@ -373,6 +407,26 @@
     color: var(--text-primary);
     word-break: break-all;
     user-select: text;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cmd-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .cmd-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btn-cmd-copy {
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 5px 8px;
   }
 
   .insp-actions {

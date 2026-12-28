@@ -3,6 +3,7 @@ export namespace config {
 	export class PresetToggles {
 	    docker: boolean;
 	    simulators: boolean;
+	    aiModels: boolean;
 	    applications: boolean;
 	    buildCaches: boolean;
 	    userCaches: boolean;
@@ -17,6 +18,7 @@ export namespace config {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.docker = source["docker"];
 	        this.simulators = source["simulators"];
+	        this.aiModels = source["aiModels"];
 	        this.applications = source["applications"];
 	        this.buildCaches = source["buildCaches"];
 	        this.userCaches = source["userCaches"];
@@ -211,6 +213,7 @@ export namespace scanner {
 	    hint: string;
 	    hintKey?: string;
 	    guidedCommand: string;
+	    guidedCommands?: string[];
 	    detail: string;
 	    allocatedBytes?: number | null;
 	    logicalBytes?: number | null;
@@ -240,6 +243,7 @@ export namespace scanner {
 	        this.hint = source["hint"];
 	        this.hintKey = source["hintKey"];
 	        this.guidedCommand = source["guidedCommand"];
+	        this.guidedCommands = source["guidedCommands"];
 	        this.detail = source["detail"];
 	        this.allocatedBytes = source["allocatedBytes"];
 	        this.logicalBytes = source["logicalBytes"];

@@ -14,6 +14,7 @@ import (
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/envolvosystems/heap-sweeper/internal/classify"
 	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/report"
@@ -65,17 +66,18 @@ type ScanDoneEvent struct {
 
 // Options configures a bridge App instance for production or headless testing.
 type Options struct {
-	HomeDir         string
-	StateDir        string
-	ConfigPath      string
-	SettingsPath    string
-	VolumePath      string
-	Emitter         Emitter
-	DefaultRootsFn  func(homeDir string) []string
-	RevealFn        func(path string) error
-	SelectDirFn     func(title string) (string, error)
-	SaveFileFn      func(title, defaultFilename, ext string) (string, error)
-	ListSnapshotsFn func(ctx context.Context) snapshots.Report
+	HomeDir           string
+	StateDir          string
+	ConfigPath        string
+	SettingsPath      string
+	VolumePath        string
+	Emitter           Emitter
+	DefaultRootsFn    func(homeDir string) []string
+	RevealFn          func(path string) error
+	SelectDirFn       func(title string) (string, error)
+	SaveFileFn        func(title, defaultFilename, ext string) (string, error)
+	ListSnapshotsFn   func(ctx context.Context) snapshots.Report
+	LaunchctlLookupFn classify.LaunchctlLookupFunc
 }
 
 // App exposes DiskLedger's scanning, settings, quarantine, and system inspection operations
@@ -91,18 +93,19 @@ type App struct {
 	activeSuppressed *atomic.Bool
 	scanSeq          uint64
 
-	homeDir         string
-	stateDir        string
-	configPath      string
-	settingsPath    string
-	volumePath      string
-	quarantine      *quarantine.Manager
-	defaultRootsFn  func(homeDir string) []string
-	customRootsFn   bool
-	revealFn        func(path string) error
-	selectDirFn     func(title string) (string, error)
-	saveFileFn      func(title, defaultFilename, ext string) (string, error)
-	listSnapshotsFn func(ctx context.Context) snapshots.Report
+	homeDir           string
+	stateDir          string
+	configPath        string
+	settingsPath      string
+	volumePath        string
+	quarantine        *quarantine.Manager
+	defaultRootsFn    func(homeDir string) []string
+	customRootsFn     bool
+	revealFn          func(path string) error
+	selectDirFn       func(title string) (string, error)
+	saveFileFn        func(title, defaultFilename, ext string) (string, error)
+	listSnapshotsFn   func(ctx context.Context) snapshots.Report
+	launchctlLookupFn classify.LaunchctlLookupFunc
 }
 
 // NewApp constructs an App using standard macOS/XDG home, config, and state directories.
@@ -180,19 +183,20 @@ func NewAppWithOptions(opts Options) *App {
 	}
 
 	return &App{
-		emitter:         opts.Emitter,
-		homeDir:         homeDir,
-		stateDir:        stateDir,
-		configPath:      configPath,
-		settingsPath:    settingsPath,
-		volumePath:      volumePath,
-		quarantine:      quarantine.NewManager(stateDir, homeDir),
-		defaultRootsFn:  defaultRootsFn,
-		customRootsFn:   customRootsFn,
-		revealFn:        revealFn,
-		selectDirFn:     opts.SelectDirFn,
-		saveFileFn:      opts.SaveFileFn,
-		listSnapshotsFn: opts.ListSnapshotsFn,
+		emitter:           opts.Emitter,
+		homeDir:           homeDir,
+		stateDir:          stateDir,
+		configPath:        configPath,
+		settingsPath:      settingsPath,
+		volumePath:        volumePath,
+		quarantine:        quarantine.NewManager(stateDir, homeDir),
+		defaultRootsFn:    defaultRootsFn,
+		customRootsFn:     customRootsFn,
+		revealFn:          revealFn,
+		selectDirFn:       opts.SelectDirFn,
+		saveFileFn:        opts.SaveFileFn,
+		listSnapshotsFn:   opts.ListSnapshotsFn,
+		launchctlLookupFn: opts.LaunchctlLookupFn,
 	}
 }
 
@@ -261,11 +265,13 @@ func (a *App) StartFullScan() error {
 		return fmt.Errorf("load settings: %w", err)
 	}
 
+	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
+
 	var roots []string
 	if a.customRootsFn {
 		roots = a.defaultRootsFn(a.homeDir)
 	} else {
-		roots = scanner.RootsForSettings(a.homeDir, settings)
+		roots = scanner.RootsForSettingsWithEnv(a.homeDir, settings, aiEnv)
 	}
 
 	budget := time.Duration(settings.BudgetSeconds) * time.Second
@@ -281,6 +287,7 @@ func (a *App) StartFullScan() error {
 		MinFileBytes:     int64(settings.LargeFileMiB) * 1024 * 1024,
 		HomeDir:          a.homeDir,
 		ExcludedPatterns: settings.ExcludedPatterns,
+		AIEnv:            &aiEnv,
 	}
 
 	includeDumps := settings.Presets.HprofDumps
@@ -545,6 +552,7 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		minFileBytes = int64(settings.LargeFileMiB) * 1024 * 1024
 	}
 
+	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
 	opts := scanner.Options{
 		Budget:           budget,
 		Timeout:          timeout,
@@ -553,6 +561,7 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		MaxChildren:      settings.MaxChildren,
 		HomeDir:          a.homeDir,
 		ExcludedPatterns: settings.ExcludedPatterns,
+		AIEnv:            &aiEnv,
 	}
 
 	return a.beginScan("inspect", cleanRoot, func(
@@ -583,11 +592,13 @@ func (a *App) RetryArea(path string, budgetSeconds int) error {
 		budget = time.Duration(budgetSeconds) * time.Second
 	}
 
+	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
 	opts := scanner.Options{
 		Workers: 1,
 		Timeout: budget,
 		Budget:  budget,
 		HomeDir: a.homeDir,
+		AIEnv:   &aiEnv,
 	}
 
 	return a.beginScan("retry", cleanPath, func(

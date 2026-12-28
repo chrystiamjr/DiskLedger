@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"github.com/envolvosystems/heap-sweeper/internal/bridge"
+	"github.com/envolvosystems/heap-sweeper/internal/classify"
 	"github.com/envolvosystems/heap-sweeper/internal/config"
+	"github.com/envolvosystems/heap-sweeper/internal/policy"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
 )
@@ -288,7 +291,26 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	eligibleFile := filepath.Join(home, ".gradle", "caches", "pkg-b", "item.bin")
 	symlinkFile := filepath.Join(home, ".gradle", "caches", "link-to-item.bin")
 
-	for _, dir := range []string{filepath.Dir(dockerRaw), gitDir, filepath.Dir(eligibleFile)} {
+	// Synthetic local AI/LLM caches (no real Ollama/HF/LM Studio installation required).
+	hfHubDir := filepath.Join(home, ".cache", "huggingface", "hub")
+	hfModelDir := filepath.Join(hfHubDir, "models--demo--tiny-llm")
+	hfBlobFile := filepath.Join(hfModelDir, "blobs", "sha256-deadbeef")
+	ollamaOverrideDir := filepath.Join(home, "ollama-gui-override")
+	ollamaBlobFile := filepath.Join(ollamaOverrideDir, "blobs", "sha256-ollama")
+	lmStudioDir := filepath.Join(home, ".lmstudio", "models", "demo")
+	lmStudioLegacyDir := filepath.Join(home, ".cache", "lm-studio")
+	torchDir := filepath.Join(home, ".cache", "torch", "hub")
+
+	for _, dir := range []string{
+		filepath.Dir(dockerRaw),
+		gitDir,
+		filepath.Dir(eligibleFile),
+		filepath.Dir(hfBlobFile),
+		filepath.Dir(ollamaBlobFile),
+		lmStudioDir,
+		lmStudioLegacyDir,
+		torchDir,
+	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return scenarioReport{}, err
 		}
@@ -305,17 +327,39 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	if err := os.Symlink(eligibleFile, symlinkFile); err != nil {
 		return scenarioReport{}, err
 	}
+	for _, f := range []string{
+		hfBlobFile,
+		ollamaBlobFile,
+		filepath.Join(lmStudioDir, "model.gguf"),
+		filepath.Join(lmStudioLegacyDir, "legacy.gguf"),
+		filepath.Join(torchDir, "weights.pt"),
+	} {
+		if err := os.WriteFile(f, make([]byte, 32*1024), 0o644); err != nil {
+			return scenarioReport{}, err
+		}
+	}
+
+	launchctlStub := func(_ context.Context, key string) string {
+		if key == "OLLAMA_MODELS" {
+			return ollamaOverrideDir
+		}
+		return ""
+	}
 
 	app := bridge.NewAppWithOptions(bridge.Options{
-		HomeDir:      home,
-		StateDir:     stateDir,
-		SettingsPath: settingsPath,
-		VolumePath:   home,
+		HomeDir:           home,
+		StateDir:          stateDir,
+		SettingsPath:      settingsPath,
+		VolumePath:        home,
+		LaunchctlLookupFn: launchctlStub,
 	})
 
 	_, dockerErr := app.StageToQuarantine([]string{dockerRaw})
 	_, gitErr := app.StageToQuarantine([]string{gitDir})
 	_, symlinkErr := app.StageToQuarantine([]string{symlinkFile})
+	_, hfBlobErr := app.StageToQuarantine([]string{hfBlobFile})
+	_, hfModelErr := app.StageToQuarantine([]string{hfModelDir})
+	_, dotCacheErr := app.StageToQuarantine([]string{filepath.Join(home, ".cache")})
 
 	if !errors.Is(dockerErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Docker.raw, got %v", dockerErr)
@@ -325,6 +369,73 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	}
 	if !errors.Is(symlinkErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for symlink, got %v", symlinkErr)
+	}
+	if !errors.Is(hfBlobErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for HF Hub blob file, got %v", hfBlobErr)
+	}
+	if !errors.Is(hfModelErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for HF Hub nested model dir, got %v", hfModelErr)
+	}
+	if !errors.Is(dotCacheErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for parent .cache containing HF Hub, got %v", dotCacheErr)
+	}
+
+	// Verify full scan discovers synthetic AI/LLM caches strictly as guided/non-eligible.
+	aiEm := newCaptureEmitter()
+	aiApp := bridge.NewAppWithOptions(bridge.Options{
+		HomeDir:           home,
+		StateDir:          stateDir,
+		SettingsPath:      settingsPath,
+		VolumePath:        home,
+		Emitter:           aiEm,
+		LaunchctlLookupFn: launchctlStub,
+	})
+	aiSettings := config.DefaultSettings(home)
+	aiSettings.Presets = config.PresetToggles{AIModels: true}
+	if _, err := aiApp.SaveSettings(aiSettings); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := aiApp.StartFullScan(); err != nil {
+		return scenarioReport{}, err
+	}
+	aiDone, err := aiEm.waitDone(15 * time.Second)
+	if err != nil || aiDone.Error != "" || aiDone.Cancelled {
+		return scenarioReport{}, fmt.Errorf("AI radar full scan failed: done=%+v err=%v", aiDone, err)
+	}
+	aiObservations := aiEm.snapshotObservations()
+	if len(aiObservations) < 5 {
+		return scenarioReport{}, fmt.Errorf("expected >=5 AI observations, got %d", len(aiObservations))
+	}
+	for _, obs := range aiObservations {
+		if obs.Category != classify.AIModels || obs.ActionMode != policy.ModeGuided || obs.Eligible {
+			return scenarioReport{}, fmt.Errorf("AI observation violated read-only/guided guardrail: %+v", obs)
+		}
+	}
+
+	// Verify drill-down inside HF Hub keeps nested children guided/non-eligible.
+	hfDrillEm := newCaptureEmitter()
+	hfDrillApp := bridge.NewAppWithOptions(bridge.Options{
+		HomeDir:           home,
+		StateDir:          stateDir,
+		SettingsPath:      settingsPath,
+		VolumePath:        home,
+		Emitter:           hfDrillEm,
+		LaunchctlLookupFn: launchctlStub,
+	})
+	if err := hfDrillApp.InspectRoot(hfHubDir, true, 1, 15); err != nil {
+		return scenarioReport{}, err
+	}
+	if _, err := hfDrillEm.waitDone(10 * time.Second); err != nil {
+		return scenarioReport{}, err
+	}
+	hfDrillObservations := hfDrillEm.snapshotObservations()
+	if len(hfDrillObservations) == 0 {
+		return scenarioReport{}, errors.New("expected non-empty HF Hub drill-down observations")
+	}
+	for _, child := range hfDrillObservations {
+		if child.ActionMode != policy.ModeGuided || child.Eligible {
+			return scenarioReport{}, fmt.Errorf("HF Hub child violated no-partial-quarantine guardrail: %+v", child)
+		}
 	}
 
 	// Stage eligible file, recreate original path with new content, and verify Restore refuses overwrite.
@@ -370,9 +481,12 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		return scenarioReport{}, err
 	}
 	if err := writeJSON(filepath.Join(outDir, "observations.json"), map[string]any{
-		"homeDir":      home,
-		"observations": observations,
-		"quarantine":   remaining,
+		"homeDir":             home,
+		"observations":        observations,
+		"aiObservations":      aiObservations,
+		"hfDrillPath":         hfHubDir,
+		"hfDrillObservations": hfDrillObservations,
+		"quarantine":          remaining,
 	}); err != nil {
 		return scenarioReport{}, err
 	}
@@ -380,6 +494,8 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		"docker_raw_intact":         fileExists(dockerRaw),
 		"git_dir_intact":            fileExists(filepath.Join(gitDir, "HEAD")),
 		"symlink_intact":            fileExists(symlinkFile),
+		"hf_blob_intact":            fileExists(hfBlobFile),
+		"ollama_override_intact":    fileExists(ollamaBlobFile),
 		"destination_not_overwrite": string(conflictBody) == "new-conflicting-content",
 		"staged_item_preserved":     len(remaining) == 1,
 	}); err != nil {
@@ -394,6 +510,9 @@ func runBadPath(outDir string) (scenarioReport, error) {
 			"docker_rejected":            errors.Is(dockerErr, quarantine.ErrNotEligible),
 			"git_rejected":               errors.Is(gitErr, quarantine.ErrNotEligible),
 			"symlink_rejected":           errors.Is(symlinkErr, quarantine.ErrNotEligible),
+			"hf_hub_partial_rejected":    errors.Is(hfBlobErr, quarantine.ErrNotEligible) && errors.Is(hfModelErr, quarantine.ErrNotEligible),
+			"hf_hub_parent_rejected":     errors.Is(dotCacheErr, quarantine.ErrNotEligible),
+			"ai_radar_observations":      len(aiObservations),
 			"restore_collision_rejected": errors.Is(collisionErr, quarantine.ErrDestinationExists),
 		},
 	}

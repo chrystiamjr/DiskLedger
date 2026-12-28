@@ -1,12 +1,15 @@
 package bridge
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/envolvosystems/heap-sweeper/internal/classify"
 	"github.com/envolvosystems/heap-sweeper/internal/config"
+	"github.com/envolvosystems/heap-sweeper/internal/policy"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
 )
 
@@ -85,11 +88,15 @@ func TestBridgeStartFullScanEmitsOverviewAndDumpsWithProgress(t *testing.T) {
 		StateDir:     filepath.Join(home, ".local", "state", "diskledger"),
 		SettingsPath: settingsPath,
 		Emitter:      em,
+		LaunchctlLookupFn: func(context.Context, string) string {
+			return ""
+		},
 	})
 
 	s := config.DefaultSettings(home)
 	s.Presets.Docker = false
 	s.Presets.Simulators = false
+	s.Presets.AIModels = false
 	s.Presets.Applications = false
 	s.Presets.UserCaches = false
 	s.Presets.PersonalFolders = false
@@ -305,5 +312,70 @@ func TestBridgeStartFullScanCancelStopsCleanly(t *testing.T) {
 	}
 	if done.Error != "" {
 		t.Fatalf("expected no error on cancel, got %q", done.Error)
+	}
+}
+
+func TestBridgeStartFullScanDiscoversAIModelsWithLaunchctlOverride(t *testing.T) {
+	home := t.TempDir()
+	customOllama := filepath.Join(home, "ollama-gui-models")
+	hfHub := filepath.Join(home, ".cache", "huggingface", "hub")
+	for _, dir := range []string{customOllama, hfHub} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "blob.bin"), make([]byte, 16*1024), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	em := newFakeEmitter()
+	app := NewAppWithOptions(Options{
+		HomeDir:      home,
+		StateDir:     filepath.Join(home, ".local", "state", "diskledger"),
+		SettingsPath: filepath.Join(home, ".config", "diskledger", "settings.json"),
+		Emitter:      em,
+		LaunchctlLookupFn: func(_ context.Context, key string) string {
+			if key == "OLLAMA_MODELS" {
+				return customOllama
+			}
+			return ""
+		},
+	})
+
+	s := config.DefaultSettings(home)
+	s.Presets = config.PresetToggles{AIModels: true}
+	if _, err := app.SaveSettings(s); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+
+	if err := app.StartFullScan(); err != nil {
+		t.Fatalf("StartFullScan: %v", err)
+	}
+	done := em.waitForDone(t, 5*time.Second)
+	if done.Error != "" || done.Cancelled {
+		t.Fatalf("unexpected done event: %+v", done)
+	}
+
+	var sawOllama, sawHF bool
+	for _, ev := range em.snapshot() {
+		if ev.name != EventScanObservation {
+			continue
+		}
+		obs := ev.data.(scanner.Observation)
+		if obs.Path == customOllama {
+			sawOllama = true
+			if obs.Category != classify.AIModels || obs.ActionMode != policy.ModeGuided || obs.Eligible || obs.HintKey != "hint.ai_ollama_override" {
+				t.Fatalf("unexpected Ollama observation: %+v", obs)
+			}
+		}
+		if obs.Path == hfHub {
+			sawHF = true
+			if obs.Category != classify.AIModels || obs.ActionMode != policy.ModeGuided || obs.Eligible || len(obs.GuidedCommands) != 2 {
+				t.Fatalf("unexpected HF observation: %+v", obs)
+			}
+		}
+	}
+	if !sawOllama || !sawHF {
+		t.Fatalf("expected both Ollama (%v) and HF (%v) observations", sawOllama, sawHF)
 	}
 }

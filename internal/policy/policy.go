@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,10 +21,11 @@ const (
 
 // Decision is the backend safety authority verdict for a filesystem path.
 type Decision struct {
-	Mode          ActionMode `json:"mode"`
-	Eligible      bool       `json:"eligible"`
-	Reason        string     `json:"reason"`
-	GuidedCommand string     `json:"guidedCommand"`
+	Mode           ActionMode `json:"mode"`
+	Eligible       bool       `json:"eligible"`
+	Reason         string     `json:"reason"`
+	GuidedCommand  string     `json:"guidedCommand"`
+	GuidedCommands []string   `json:"guidedCommands,omitempty"`
 }
 
 const (
@@ -54,8 +56,13 @@ var protectedTopLevelHomeDirs = []string{
 }
 
 // Evaluate performs a fast metadata/path-only safety check for UI display.
-// GuidedCommand is propagated strictly when Mode == ModeGuided.
+// GuidedCommand and GuidedCommands are propagated strictly when Mode == ModeGuided.
 func Evaluate(path, kind, homeDir string) Decision {
+	return EvaluateWithEnv(path, kind, homeDir, classify.ResolveProcessAIEnv(homeDir))
+}
+
+// EvaluateWithEnv performs a fast metadata/path-only safety check using explicit AI/LLM env overrides.
+func EvaluateWithEnv(path, kind, homeDir string, aiEnv classify.AIEnvConfig) Decision {
 	cleanPath, cleanHome, deny := normalizeAndValidate(path, homeDir)
 	if deny != nil {
 		return *deny
@@ -78,7 +85,7 @@ func Evaluate(path, kind, homeDir string) Decision {
 		return denyReadOnly("home directory cannot be modified")
 	}
 
-	cls := classify.Path(cleanPath, cleanHome)
+	cls := classify.PathWithEnv(cleanPath, cleanHome, aiEnv)
 	segments := pathSegments(cleanPath)
 
 	// Highest precedence: repository metadata (.git) is strictly read-only.
@@ -103,6 +110,9 @@ func Evaluate(path, kind, homeDir string) Decision {
 	}
 	if hasBackupMarker(segments) || cls.Category == classify.Backups {
 		return denyGuided("backup data must be managed in its backup tool", "")
+	}
+	if aiMatch, ok := classify.MatchAIPathWithEnv(cleanPath, cleanHome, aiEnv); ok || cls.Category == classify.AIModels {
+		return denyAIModel(aiMatch, cls)
 	}
 
 	// System /Library (excluding /Library/Developer/CoreSimulator handled above) is read-only.
@@ -134,6 +144,11 @@ func Evaluate(path, kind, homeDir string) Decision {
 // path into quarantine: Lstat without following symlinks, symlinked-ancestor
 // detection, canonical path re-evaluation, and bounded descendant inspection.
 func EvaluateForStage(path, homeDir string) (Decision, error) {
+	return EvaluateForStageWithEnv(path, homeDir, classify.ResolveAIEnv(context.Background(), homeDir, nil))
+}
+
+// EvaluateForStageWithEnv performs filesystem-verified safety checks using explicit AI/LLM env overrides.
+func EvaluateForStageWithEnv(path, homeDir string, aiEnv classify.AIEnvConfig) (Decision, error) {
 	cleanPath, cleanHome, deny := normalizeAndValidate(path, homeDir)
 	if deny != nil {
 		return *deny, nil
@@ -174,21 +189,23 @@ func EvaluateForStage(path, homeDir string) (Decision, error) {
 		}
 	}
 
+	resolvedAIEnv := resolveAIEnvSymlinks(aiEnv)
+
 	kind := "file"
 	if info.IsDir() {
 		kind = "directory"
 	}
 
-	if dec := Evaluate(cleanPath, kind, cleanHome); !dec.Eligible {
+	if dec := EvaluateWithEnv(cleanPath, kind, cleanHome, aiEnv); !dec.Eligible {
 		return dec, nil
 	}
-	dec := Evaluate(resolvedPath, kind, resolvedHome)
+	dec := EvaluateWithEnv(resolvedPath, kind, resolvedHome, resolvedAIEnv)
 	if !dec.Eligible {
 		return dec, nil
 	}
 
 	if info.IsDir() {
-		if blocked := checkProtectedDescendants(resolvedPath); blocked != nil {
+		if blocked := checkProtectedDescendants(resolvedPath, resolvedHome, resolvedAIEnv); blocked != nil {
 			return *blocked, nil
 		}
 	}
@@ -212,12 +229,77 @@ func denyReadOnly(reason string) Decision {
 	}
 }
 
-func denyGuided(reason, guidedCommand string) Decision {
+func denyGuided(reason, guidedCommand string, guidedCommands ...string) Decision {
+	var cmds []string
+	if len(guidedCommands) > 0 {
+		cmds = append([]string(nil), guidedCommands...)
+	} else if guidedCommand != "" {
+		cmds = []string{guidedCommand}
+	}
 	return Decision{
-		Mode:          ModeGuided,
-		Eligible:      false,
-		Reason:        reason,
-		GuidedCommand: guidedCommand,
+		Mode:           ModeGuided,
+		Eligible:       false,
+		Reason:         reason,
+		GuidedCommand:  guidedCommand,
+		GuidedCommands: cmds,
+	}
+}
+
+func denyAIModel(match classify.AIMatch, cls classify.Result) Decision {
+	primary := match.GuidedCommand
+	cmds := match.GuidedCommands
+	if primary == "" {
+		primary = cls.GuidedCommand
+	}
+	if len(cmds) == 0 {
+		cmds = cls.GuidedCommands
+	}
+
+	switch match.Provider {
+	case classify.AIProviderHuggingFace:
+		return denyGuided(
+			"Hugging Face Hub cache cannot be partially quarantined (breaks blobs/symlinks layout); use guided hf cache commands",
+			primary,
+			cmds...,
+		)
+	case classify.AIProviderOllama:
+		return denyGuided(
+			"Ollama models must be managed via Ollama CLI (ollama list / ollama rm); check launchctl setenv OLLAMA_MODELS if Ollama GUI overrides the directory",
+			primary,
+			cmds...,
+		)
+	case classify.AIProviderLMStudio:
+		return denyGuided(
+			"LM Studio models are read-only here and must be managed inside LM Studio or lms CLI",
+			primary,
+			cmds...,
+		)
+	default:
+		return denyGuided(
+			"local AI/LLM model caches are read-only and must be inspected with guided commands",
+			primary,
+			cmds...,
+		)
+	}
+}
+
+func resolveAIEnvSymlinks(env classify.AIEnvConfig) classify.AIEnvConfig {
+	resolve := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return resolved
+		}
+		return p
+	}
+	return classify.AIEnvConfig{
+		OllamaModels:          resolve(env.OllamaModels),
+		OllamaLaunchctlModels: resolve(env.OllamaLaunchctlModels),
+		HFHubCache:            resolve(env.HFHubCache),
+		HFHome:                resolve(env.HFHome),
+		XDGCacheHome:          resolve(env.XDGCacheHome),
+		TorchHome:             resolve(env.TorchHome),
 	}
 }
 
@@ -394,7 +476,7 @@ type walkItem struct {
 
 // checkProtectedDescendants performs a bounded BFS (depth <= 4, entries <= 10,000)
 // to prevent quarantining directories that contain protected markers or unreadable subtrees.
-func checkProtectedDescendants(rootDir string) *Decision {
+func checkProtectedDescendants(rootDir, homeDir string, aiEnv classify.AIEnvConfig) *Decision {
 	queue := []walkItem{{dir: rootDir, depth: 0}}
 	visited := 0
 
@@ -413,7 +495,7 @@ func checkProtectedDescendants(rootDir string) *Decision {
 			name := entry.Name()
 			entryPath := filepath.Join(cur.dir, name)
 
-			if blocked := matchProtectedDescendant(name, entryPath); blocked != nil {
+			if blocked := matchProtectedDescendant(name, entryPath, homeDir, aiEnv); blocked != nil {
 				return blocked
 			}
 
@@ -434,7 +516,7 @@ func checkProtectedDescendants(rootDir string) *Decision {
 	return nil
 }
 
-func matchProtectedDescendant(name, fullPath string) *Decision {
+func matchProtectedDescendant(name, fullPath, homeDir string, aiEnv classify.AIEnvConfig) *Decision {
 	lower := strings.ToLower(name)
 	switch {
 	case name == ".git":
@@ -456,6 +538,10 @@ func matchProtectedDescendant(name, fullPath string) *Decision {
 		d := denyGuided("directory contains protected backup bundle", "")
 		return &d
 	default:
+		if aiMatch, ok := classify.MatchAIPathWithEnv(fullPath, homeDir, aiEnv); ok {
+			d := denyAIModel(aiMatch, classify.Result{})
+			return &d
+		}
 		return nil
 	}
 }

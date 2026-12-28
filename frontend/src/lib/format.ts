@@ -158,6 +158,7 @@ export function formatVolumeUsedPercent(usedBytes: number, totalBytes: number): 
 const CATEGORY_KEYS: Record<string, MessageKey> = {
   virtual_disk: "cat.virtual_disk",
   simulators: "cat.simulators",
+  ai_models: "cat.ai_models",
   developer_tools: "cat.developer_tools",
   cache_location: "cat.cache_location",
   development_artifacts: "cat.development_artifacts",
@@ -455,6 +456,74 @@ export function getCriticalWarning(
       title: translate(locale, "warn.backups.title"),
       reason: translate(locale, "warn.backups.reason"),
       safeAlternative: translate(locale, "warn.backups.safe")
+    };
+  }
+
+  return null;
+}
+
+export interface AiModelNotice {
+  severity: "danger" | "warn";
+  title: string;
+  reason: string;
+  safeAlternative: string;
+}
+
+export function getGuidedCommands(
+  obs: Pick<Observation, "guidedCommand" | "guidedCommands">
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const list = Array.isArray(obs.guidedCommands) && obs.guidedCommands.length > 0
+    ? obs.guidedCommands
+    : obs.guidedCommand
+      ? [obs.guidedCommand]
+      : [];
+  for (const raw of list) {
+    const cmd = raw.trim();
+    if (cmd && !seen.has(cmd)) {
+      seen.add(cmd);
+      out.push(cmd);
+    }
+  }
+  return out;
+}
+
+export function getAiModelNotice(
+  obs: Pick<Observation, "category" | "hintKey" | "path">,
+  locale: Locale = "pt-BR"
+): AiModelNotice | null {
+  if (obs.category !== "ai_models") return null;
+
+  const lowerPath = obs.path.toLowerCase();
+  if (
+    obs.hintKey === "hint.ai_huggingface" ||
+    lowerPath.includes("/huggingface/hub") ||
+    lowerPath.endsWith("/huggingface")
+  ) {
+    return {
+      severity: "danger",
+      title: translate(locale, "warn.hf_hub.title"),
+      reason: translate(locale, "warn.hf_hub.reason"),
+      safeAlternative: translate(locale, "warn.hf_hub.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.ai_ollama_override") {
+    return {
+      severity: "warn",
+      title: translate(locale, "warn.ollama_override.title"),
+      reason: translate(locale, "warn.ollama_override.reason"),
+      safeAlternative: translate(locale, "warn.ollama_override.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.ai_ollama" || lowerPath.includes("/.ollama/models")) {
+    return {
+      severity: "warn",
+      title: translate(locale, "warn.ollama_gui.title"),
+      reason: translate(locale, "warn.ollama_gui.reason"),
+      safeAlternative: translate(locale, "warn.ollama_gui.safe")
     };
   }
 

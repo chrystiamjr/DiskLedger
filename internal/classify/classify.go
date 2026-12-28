@@ -11,6 +11,7 @@ type Category string
 const (
 	VirtualDisk          Category = "virtual_disk"
 	Simulators           Category = "simulators"
+	AIModels             Category = "ai_models"
 	DeveloperTools       Category = "developer_tools"
 	CacheLocation        Category = "cache_location"
 	DevelopmentArtifacts Category = "development_artifacts"
@@ -32,8 +33,8 @@ const (
 	RiskLow    Risk = "low"
 )
 
-// Result holds classification metadata, review priority, hint, and an optional
-// strictly read-only inspection command for external-tool-managed areas.
+// Result holds classification metadata, review priority, hint, and optional
+// read-only/copy-only inspection commands for external-tool-managed areas.
 type Result struct {
 	Category       Category
 	Risk           Risk
@@ -41,6 +42,7 @@ type Result struct {
 	Hint           string
 	HintKey        string
 	GuidedCommand  string
+	GuidedCommands []string
 }
 
 var personalSubdirs = []string{
@@ -63,6 +65,11 @@ var systemPrefixes = []string{
 
 // Path classifies a filesystem path by safety sensitivity and storage category precedence.
 func Path(path, homeDir string) Result {
+	return PathWithEnv(path, homeDir, ResolveProcessAIEnv(homeDir))
+}
+
+// PathWithEnv classifies a filesystem path using explicit AI/LLM environment overrides.
+func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	cleanPath := filepath.Clean(path)
 	cleanHome := ""
 	if homeDir != "" {
@@ -72,6 +79,9 @@ func Path(path, homeDir string) Result {
 	cat := Unknown
 	risk := RiskHigh
 	guided := ""
+	var guidedList []string
+	var aiMatch AIMatch
+	matchedAI := false
 
 	switch {
 	case hasSegment(cleanPath, ".git"):
@@ -88,6 +98,16 @@ func Path(path, homeDir string) Result {
 		} else {
 			guided = "xcrun simctl list devices unavailable"
 		}
+	case matchesAnyPrefixDir(cleanPath, systemPrefixes):
+		cat = System
+	case func() bool {
+		aiMatch, matchedAI = MatchAIPathWithEnv(cleanPath, cleanHome, aiEnv)
+		return matchedAI
+	}():
+		cat = AIModels
+		risk = RiskHigh
+		guided = aiMatch.GuidedCommand
+		guidedList = append([]string(nil), aiMatch.GuidedCommands...)
 	case hasSegment(cleanPath, "Library/Developer"):
 		cat = DeveloperTools
 	case hasAnySegment(cleanPath, ".npm", ".cache", ".pub-cache", "Library/Caches"):
@@ -106,8 +126,6 @@ func Path(path, homeDir string) Result {
 		strings.HasSuffix(cleanPath, ".backupbundle") ||
 		strings.HasSuffix(cleanPath, ".sparsebundle"):
 		cat = Backups
-	case matchesAnyPrefixDir(cleanPath, systemPrefixes):
-		cat = System
 	case strings.HasSuffix(cleanPath, ".app") || hasPrefixDir(cleanPath, "/Applications"):
 		cat = Applications
 		guided = "open /Applications"
@@ -115,7 +133,15 @@ func Path(path, homeDir string) Result {
 		cat = PersonalFiles
 	}
 
+	if len(guidedList) == 0 && guided != "" {
+		guidedList = []string{guided}
+	}
+
 	hint, hintKey := hintFor(cleanPath, cat)
+	if matchedAI && aiMatch.HintKey != "" {
+		hint = aiMatch.Hint
+		hintKey = aiMatch.HintKey
+	}
 	return Result{
 		Category:       cat,
 		Risk:           risk,
@@ -123,12 +149,13 @@ func Path(path, homeDir string) Result {
 		Hint:           hint,
 		HintKey:        hintKey,
 		GuidedCommand:  guided,
+		GuidedCommands: guidedList,
 	}
 }
 
 func reviewPriority(cat Category) int {
 	switch cat {
-	case CacheLocation, DevelopmentArtifacts, DeveloperTools, Simulators, PossibleDump, VirtualDisk, Applications:
+	case CacheLocation, DevelopmentArtifacts, DeveloperTools, Simulators, AIModels, PossibleDump, VirtualDisk, Applications:
 		return 0
 	case PersonalFiles:
 		return 1
@@ -165,6 +192,8 @@ func hintFor(cleanPath string, cat Category) (string, string) {
 		return "Review images/cache in Docker", "hint.virtual_disk"
 	case Simulators:
 		return "Review devices/runtimes in Xcode", "hint.simulators"
+	case AIModels:
+		return "Inspect local AI/LLM models with copy-only guided commands", "hint.ai_pytorch"
 	case CacheLocation, DevelopmentArtifacts:
 		return "Inspect cached packages and builds", "hint.cache_artifacts"
 	case DeveloperTools:

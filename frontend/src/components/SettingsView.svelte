@@ -152,6 +152,14 @@
 
         <label class="row-item">
           <div>
+            <div class="item-label">{t("settings.presetAiModels")}</div>
+            <div class="item-desc">{t("settings.presetAiModelsDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.aiModels} />
+        </label>
+
+        <label class="row-item">
+          <div>
             <div class="item-label">{t("settings.presetApps")}</div>
             <div class="item-desc mono">{t("settings.presetAppsDesc")}</div>
           </div>

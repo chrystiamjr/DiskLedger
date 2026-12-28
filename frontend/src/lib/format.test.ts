@@ -25,7 +25,9 @@ import {
   formatSnapshotDate,
   formatObservationHint,
   isCriticalProtected,
-  getCriticalWarning
+  getCriticalWarning,
+  getGuidedCommands,
+  getAiModelNotice
 } from "./format";
 import type { Observation } from "./types";
 
@@ -349,6 +351,7 @@ describe("label and timestamp formatters", () => {
   it("formats all storage category, risk, action mode, and status labels", () => {
     expect(formatCategoryLabel("virtual_disk")).toBe("Disco virtual");
     expect(formatCategoryLabel("simulators")).toBe("Simuladores Xcode");
+    expect(formatCategoryLabel("ai_models")).toBe("Modelos de IA / LLM");
     expect(formatCategoryLabel("developer_tools")).toBe("Ferramentas de desenvolvimento");
     expect(formatCategoryLabel("cache_location")).toBe("Cache");
     expect(formatCategoryLabel("development_artifacts")).toBe("Artefatos de build");
@@ -460,5 +463,90 @@ describe("APFS shared block helpers", () => {
     expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: 256 })).toBe(768);
     expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: 1024 })).toBe(0);
     expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: null })).toBe(0);
+  });
+});
+
+describe("AI/LLM guided commands and guardrail notices", () => {
+  it("extracts deduplicated guided commands with fallback to guidedCommand", () => {
+    expect(
+      getGuidedCommands({
+        guidedCommand: "hf cache ls",
+        guidedCommands: ["hf cache ls", " hf cache rm --dry-run ", "hf cache ls", ""]
+      })
+    ).toEqual(["hf cache ls", "hf cache rm --dry-run"]);
+
+    expect(
+      getGuidedCommands({
+        guidedCommand: "docker system df"
+      })
+    ).toEqual(["docker system df"]);
+
+    expect(
+      getGuidedCommands({
+        guidedCommand: ""
+      })
+    ).toEqual([]);
+  });
+
+  it("returns Hugging Face Hub danger notice and Ollama launchctl notices in pt-BR and en-US", () => {
+    const hfNotice = getAiModelNotice(
+      {
+        category: "ai_models",
+        hintKey: "hint.ai_huggingface",
+        path: "/Users/alice/.cache/huggingface/hub"
+      },
+      "pt-BR"
+    );
+    expect(hfNotice?.severity).toBe("danger");
+    expect(hfNotice?.title).toContain("Hugging Face Hub");
+    expect(hfNotice?.safeAlternative).toContain("hf cache rm --dry-run");
+
+    const hfByPath = getAiModelNotice(
+      {
+        category: "ai_models",
+        path: "/Users/alice/.cache/huggingface/hub/models--demo"
+      },
+      "en-US"
+    );
+    expect(hfByPath?.severity).toBe("danger");
+    expect(hfByPath?.title).toContain("never partially quarantine");
+
+    const ollamaOverride = getAiModelNotice(
+      {
+        category: "ai_models",
+        hintKey: "hint.ai_ollama_override",
+        path: "/Volumes/Data/ollama-models"
+      },
+      "en-US"
+    );
+    expect(ollamaOverride?.severity).toBe("warn");
+    expect(ollamaOverride?.reason).toContain("launchctl setenv OLLAMA_MODELS");
+
+    const ollamaDefault = getAiModelNotice(
+      {
+        category: "ai_models",
+        hintKey: "hint.ai_ollama",
+        path: "/Users/alice/.ollama/models"
+      },
+      "pt-BR"
+    );
+    expect(ollamaDefault?.severity).toBe("warn");
+    expect(ollamaDefault?.reason).toContain("launchctl setenv");
+
+    expect(
+      getAiModelNotice({
+        category: "ai_models",
+        hintKey: "hint.ai_lmstudio",
+        path: "/Users/alice/.lmstudio/models"
+      })
+    ).toBeNull();
+
+    expect(
+      getAiModelNotice({
+        category: "cache_location",
+        hintKey: "hint.ai_huggingface",
+        path: "/Users/alice/.cache/other"
+      })
+    ).toBeNull();
   });
 });
