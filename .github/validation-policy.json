@@ -37,6 +37,7 @@
       "frontend_typecheck",
       "frontend_test_coverage",
       "frontend_build",
+      "translation_parity",
       "process_tests",
       "diff_hygiene"
     ],

@@ -161,26 +161,29 @@ func TestClassifyKnownPaths(t *testing.T) {
 			if got.Hint == "" {
 				t.Errorf("Hint should not be empty")
 			}
+			if got.HintKey == "" {
+				t.Errorf("HintKey should not be empty")
+			}
 		})
 	}
 }
 
 func TestClassifyHintsSpecificVsCategory(t *testing.T) {
 	home := "/Users/a"
-	if got := Path("/Users/a/.gradle/wrapper/dists", home); got.Hint != "Review downloaded Gradle versions" {
-		t.Errorf("gradle wrapper hint = %q", got.Hint)
+	if got := Path("/Users/a/.gradle/wrapper/dists", home); got.Hint != "Review downloaded Gradle versions" || got.HintKey != "hint.gradle_wrapper" {
+		t.Errorf("gradle wrapper hint = (%q, %q)", got.Hint, got.HintKey)
 	}
-	if got := Path("/Users/a/.gradle/caches", home); got.Hint != "Inspect build and dependency caches" {
-		t.Errorf("gradle caches hint = %q", got.Hint)
+	if got := Path("/Users/a/.gradle/caches", home); got.Hint != "Inspect build and dependency caches" || got.HintKey != "hint.gradle_caches" {
+		t.Errorf("gradle caches hint = (%q, %q)", got.Hint, got.HintKey)
 	}
-	if got := Path("/Users/a/.npm/_npx", home); got.Hint != "Review npx package installs" {
-		t.Errorf("npx hint = %q", got.Hint)
+	if got := Path("/Users/a/.npm/_npx", home); got.Hint != "Review npx package installs" || got.HintKey != "hint.npm_npx" {
+		t.Errorf("npx hint = (%q, %q)", got.Hint, got.HintKey)
 	}
-	if got := Path("/Users/a/.local/share", home); got.Hint != "Inspect local tools and environments" {
-		t.Errorf("local hint = %q", got.Hint)
+	if got := Path("/Users/a/.local/share", home); got.Hint != "Inspect local tools and environments" || got.HintKey != "hint.local_tools" {
+		t.Errorf("local hint = (%q, %q)", got.Hint, got.HintKey)
 	}
-	if got := Path("/System/Library", home); got.Hint != "Keep; not a cleanup candidate" {
-		t.Errorf("system hint = %q", got.Hint)
+	if got := Path("/System/Library", home); got.Hint != "Keep; not a cleanup candidate" || got.HintKey != "hint.keep_protected" {
+		t.Errorf("system hint = (%q, %q)", got.Hint, got.HintKey)
 	}
 }
 

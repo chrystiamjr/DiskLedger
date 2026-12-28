@@ -61,6 +61,7 @@ function buildShimScript(fixture, mode) {
     ClipboardSetText: async () => true
   };
   const settings = {
+    language: "auto",
     presets: { docker: true, simulators: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],
@@ -84,6 +85,7 @@ function buildShimScript(fixture, mode) {
         SaveSettings: async (s) => s,
         ResetSettings: async () => settings,
         ListQuarantine: async () => fixture.quarantine || [],
+        ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
         StartFullScan: async () => {
           setTimeout(() => {
             for (const obs of fixture.observations || []) emit("scan:observation", obs);
@@ -99,7 +101,8 @@ function buildShimScript(fixture, mode) {
         StageToQuarantine: async () => [],
         RestoreFromQuarantine: async () => ({}),
         PurgeQuarantine: async () => [],
-        RevealInFinder: async () => {}
+        RevealInFinder: async () => {},
+        ExportDiagnosticReport: async (req) => ({ saved: true, cancelled: false, path: "/Users/test/Desktop/diskledger-report.md", displayPath: "~/Desktop/diskledger-report.md", format: req?.format || "markdown", bytesWritten: 512 })
       }
     }
   };

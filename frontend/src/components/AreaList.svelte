@@ -5,15 +5,18 @@
     formatAgeDays,
     formatBinaryBytes,
     formatElapsed,
+    formatObservationHint,
     formatStatusShort,
     isCriticalProtected,
     pruneOverlappingPaths,
     shortenHomePath,
     splitObservations
   } from "../lib/format";
-  import type { Observation, ProgressEvent } from "../lib/types";
+  import { translate, type MessageKey } from "../lib/i18n";
+  import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
 
   interface Props {
+    locale: Locale;
     mode: "overview" | "dumps";
     observations: Observation[];
     drillStack: string[];
@@ -27,6 +30,10 @@
     includeLargeFiles: boolean;
     minFileMiB: number;
     minDisplayMiB: number;
+    snapshotCount: number;
+    snapshotsOpen: boolean;
+    canExport: boolean;
+    exporting: boolean;
     onSelect: (obs: Observation) => void;
     onToggleCheck: (path: string, checked: boolean) => void;
     onClearChecks: () => void;
@@ -36,9 +43,12 @@
     onBulkStage: (paths: string[]) => void;
     onToggleLargeFiles: (enabled: boolean) => void;
     onChangeMinFileMiB: (mib: number) => void;
+    onToggleSnapshots: () => void;
+    onExport: (format: ReportFormat) => void;
   }
 
   let {
+    locale,
     mode,
     observations,
     drillStack,
@@ -52,6 +62,10 @@
     includeLargeFiles,
     minFileMiB,
     minDisplayMiB,
+    snapshotCount,
+    snapshotsOpen,
+    canExport,
+    exporting,
     onSelect,
     onToggleCheck,
     onClearChecks,
@@ -60,24 +74,60 @@
     onRetry,
     onBulkStage,
     onToggleLargeFiles,
-    onChangeMinFileMiB
+    onChangeMinFileMiB,
+    onToggleSnapshots,
+    onExport
   }: Props = $props();
+
+  const t = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
 
   let showAllBelowMin = $state(false);
   let showLegend = $state(false);
   let legendAnchorEl = $state<HTMLDivElement | null>(null);
+  let showExportMenu = $state(false);
+  let exportAnchorEl = $state<HTMLDivElement | null>(null);
+  let exportDisabled = $derived(isScanning || exporting || !canExport);
+
+  $effect(() => {
+    if (exportDisabled && showExportMenu) {
+      showExportMenu = false;
+    }
+  });
+
+  function toggleLegend() {
+    const next = !showLegend;
+    showLegend = next;
+    if (next) showExportMenu = false;
+  }
+
+  function toggleExportMenu() {
+    if (exportDisabled) return;
+    const next = !showExportMenu;
+    showExportMenu = next;
+    if (next) showLegend = false;
+  }
+
+  function handleChooseExport(format: ReportFormat) {
+    showExportMenu = false;
+    if (exportDisabled) return;
+    onExport(format);
+  }
 
   function handleWindowClick(event: MouseEvent) {
-    if (!showLegend) return;
-    if (legendAnchorEl && event.target instanceof Node && legendAnchorEl.contains(event.target)) {
-      return;
+    const target = event.target instanceof Node ? event.target : null;
+    if (showLegend && !(target && legendAnchorEl?.contains(target))) {
+      showLegend = false;
     }
-    showLegend = false;
+    if (showExportMenu && !(target && exportAnchorEl?.contains(target))) {
+      showExportMenu = false;
+    }
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (showLegend && event.key === "Escape") {
-      showLegend = false;
+    if (event.key === "Escape") {
+      if (showLegend) showLegend = false;
+      if (showExportMenu) showExportMenu = false;
     }
   }
   let grouped = $derived(splitObservations(observations));
@@ -132,32 +182,33 @@
       parts.push(obs.app);
     }
     if (mode === "dumps" || obs.category === "possible_dump") {
-      const age = formatAgeDays(obs.modTimeUnix);
+      const age = formatAgeDays(obs.modTimeUnix, Date.now(), locale);
       if (age) parts.push(age);
     }
     if (obs.status === "partial") {
-      parts.push("medição parcial");
+      parts.push(t("list.subPartial"));
     } else if (obs.status === "duplicate_hardlink") {
-      parts.push("hard link duplicado");
+      parts.push(t("list.subHardlink"));
     } else if (obs.status === "skipped_symlink") {
-      parts.push("symlink ignorado");
+      parts.push(t("list.subSymlink"));
     } else if (obs.status === "skipped_mount") {
-      parts.push("outro volume ignorado");
+      parts.push(t("list.subMount"));
     }
-    if (obs.hint) {
-      parts.push(obs.hint);
+    const localizedHint = formatObservationHint(obs, locale);
+    if (localizedHint) {
+      parts.push(localizedHint);
     }
     return parts.join(" · ");
   }
 
   function attentionSubtext(obs: Observation): string {
     if (obs.status === "permission_denied") {
-      return "Sem permissão (TCC) — conceda Acesso Total ao Disco em Ajustes do Sistema > Privacidade e Segurança para medir esta área.";
+      return t("list.attentionPermission");
     }
     if (obs.status === "timeout") {
-      return "Tempo limite atingido — retome isoladamente com orçamento de 120s.";
+      return t("list.attentionTimeout");
     }
-    return obs.detail || obs.hint || "Área incompleta durante a varredura.";
+    return obs.detail || formatObservationHint(obs, locale) || t("list.attentionFallback");
   }
 
   function handleRowKeydown(event: KeyboardEvent, obs: Observation) {
@@ -187,12 +238,12 @@
   <div class="subbar">
     <div class="breadcrumbs">
       {#if mode === "dumps"}
-        <strong>Dumps JVM (.hprof)</strong>
+        <strong>{t("list.dumpsHeading")}</strong>
       {:else if drillStack.length === 0}
-        <strong>Visão Geral do Mac</strong>
+        <strong>{t("list.overviewHeading")}</strong>
       {:else}
         <button type="button" class="crumb-link" onclick={() => onNavigateBreadcrumb(null)}>
-          Visão Geral
+          {t("list.overviewCrumb")}
         </button>
         {#each drillStack as crumb, index (crumb)}
           <span class="crumb-sep">/</span>
@@ -222,7 +273,7 @@
             checked={includeLargeFiles}
             onchange={(e) => onToggleLargeFiles(e.currentTarget.checked)}
           />
-          <span>Arquivos grandes (&gt;=</span>
+          <span>{t("list.largeFilesPrefix")}</span>
           <input
             class="mib-input mono"
             type="number"
@@ -231,7 +282,7 @@
             step="10"
             value={minFileMiB}
             onchange={handleMiBChange}
-            aria-label="Tamanho mínimo em MiB para arquivos grandes"
+            aria-label={t("list.largeFilesAria")}
           />
           <span>MiB)</span>
         </label>
@@ -240,30 +291,87 @@
       <span class="meta-text">
         {#if isScanning}
           {#if retryingPath}
-            Retomando <span class="mono">{shortenHomePath(retryingPath, homeDir)}</span> (120s)…
+            {t("list.resumingArea", { path: shortenHomePath(retryingPath, homeDir) })}
           {:else if progress && progress.total > 0}
-            Medindo <span class="mono">{progress.completed}/{progress.total}</span>
+            {t("list.measuring", { completed: progress.completed, total: progress.total })}
             {#if progress.elapsedMs > 0}
-              · <span class="mono">{formatElapsed(progress.elapsedMs)}</span>
+              · <span class="mono">{formatElapsed(progress.elapsedMs, locale)}</span>
             {/if}
           {:else if progress && progress.elapsedMs > 0}
-            Escaneando… <span class="mono">{formatElapsed(progress.elapsedMs)}</span>
+            {t("list.scanning")} <span class="mono">{formatElapsed(progress.elapsedMs, locale)}</span>
           {:else}
-            Escaneando…
+            {t("list.scanning")}
           {/if}
         {:else if mode === "dumps"}
-          {measured.length} arquivo(s) encontrado(s)
+          {t("list.filesFound", { count: measured.length })}
         {:else if drillStack.length > 0}
-          Profundidade 1 · {measured.length} item(ns)
+          {t("list.depthItems", { count: measured.length })}
         {:else}
-          {measured.length}/{measured.length + attention.length} áreas concluídas · espaço ocupado não soma nem garante recuperação
+          {t("list.areasDone", { done: measured.length, total: measured.length + attention.length })}
         {/if}
         {#if hiddenSmallCount > 0}
-          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = true)}>+{hiddenSmallCount} &lt; {minDisplayMiB} MiB</button>
+          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = true)}>
+            {t("list.showHiddenSmall", { count: hiddenSmallCount, mib: minDisplayMiB })}
+          </button>
         {:else if showAllBelowMin && minDisplayMiB > 0}
-          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>ocultar &lt; {minDisplayMiB} MiB</button>
+          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>
+            {t("list.hideSmall", { mib: minDisplayMiB })}
+          </button>
         {/if}
       </span>
+
+      {#if mode === "overview"}
+        <button
+          type="button"
+          class="snapshot-pill"
+          class:has-snapshots={snapshotCount > 0}
+          class:active={snapshotsOpen}
+          aria-expanded={snapshotsOpen}
+          aria-label={t("snapshots.pillAria", { count: snapshotCount })}
+          onclick={onToggleSnapshots}
+        >
+          {t("snapshots.pillLabel", { count: snapshotCount })}
+        </button>
+      {/if}
+
+      <div class="export-anchor" bind:this={exportAnchorEl}>
+        <button
+          type="button"
+          class="export-btn"
+          disabled={exportDisabled}
+          aria-expanded={showExportMenu && !exportDisabled}
+          aria-haspopup="menu"
+          aria-label={t("export.buttonAria")}
+          title={t("export.buttonAria")}
+          onclick={toggleExportMenu}
+        >
+          <span>{exporting ? t("export.exporting") : t("export.button")}</span>
+          <span class="export-caret" aria-hidden="true">▾</span>
+        </button>
+
+        {#if showExportMenu && !exportDisabled}
+          <div class="export-popover" role="menu" aria-label={t("export.menuAria")}>
+            <button
+              type="button"
+              class="export-option"
+              role="menuitem"
+              onclick={() => handleChooseExport("markdown")}
+            >
+              <strong>{t("export.markdownTitle")}</strong>
+              <span>{t("export.markdownDesc")}</span>
+            </button>
+            <button
+              type="button"
+              class="export-option"
+              role="menuitem"
+              onclick={() => handleChooseExport("json")}
+            >
+              <strong>{t("export.jsonTitle")}</strong>
+              <span>{t("export.jsonDesc")}</span>
+            </button>
+          </div>
+        {/if}
+      </div>
 
       <div class="legend-anchor" bind:this={legendAnchorEl}>
         <button
@@ -271,36 +379,36 @@
           class="legend-btn"
           aria-expanded={showLegend}
           aria-haspopup="dialog"
-          aria-label="Entender cores das barras e tags de risco"
-          title="Entender cores das barras e tags de risco"
-          onclick={() => (showLegend = !showLegend)}
+          aria-label={t("list.legendAria")}
+          title={t("list.legendAria")}
+          onclick={toggleLegend}
         >
           <span class="legend-icon" aria-hidden="true">?</span>
-          <span>Cores</span>
+          <span>{t("list.legendButton")}</span>
         </button>
 
         {#if showLegend}
-          <div class="legend-popover" role="dialog" aria-label="Significado das cores e tags">
-            <div class="legend-title">O que cada cor indica</div>
+          <div class="legend-popover" role="dialog" aria-label={t("list.legendDialogAria")}>
+            <div class="legend-title">{t("list.legendTitle")}</div>
             <div class="legend-item">
               <span class="legend-swatch blue" aria-hidden="true"></span>
               <div>
-                <strong>Azul · Quarentena reversível</strong>
-                <p>Caches técnicos, dumps .hprof ou arquivos elegíveis. Podem ir para a Quarentena com restauração.</p>
+                <strong>{t("list.legendBlueTitle")}</strong>
+                <p>{t("list.legendBlueDesc")}</p>
               </div>
             </div>
             <div class="legend-item">
               <span class="legend-swatch red" aria-hidden="true"></span>
               <div>
-                <strong>Vermelho · Crítico (não apagar)</strong>
-                <p>Discos virtuais (ex.: Docker.raw), sistema, .git e backups. Apagar manualmente pode destruir dados ou quebrar apps.</p>
+                <strong>{t("list.legendRedTitle")}</strong>
+                <p>{t("list.legendRedDesc")}</p>
               </div>
             </div>
             <div class="legend-item">
               <span class="legend-swatch gray" aria-hidden="true"></span>
               <div>
-                <strong>Cinza · Protegido / Guiado</strong>
-                <p>Apps, simuladores e pastas pessoais. Somente leitura aqui ou limpeza guiada na ferramenta externa.</p>
+                <strong>{t("list.legendGrayTitle")}</strong>
+                <p>{t("list.legendGrayDesc")}</p>
               </div>
             </div>
           </div>
@@ -311,51 +419,43 @@
 
   <div class="list-header" aria-hidden="true">
     <span></span>
-    <span class="align-right">Alocado</span>
-    <span>Área / Caminho</span>
-    <span class="align-right">Ação</span>
+    <span class="align-right">{t("list.colAllocated")}</span>
+    <span>{t("list.colPath")}</span>
+    <span class="align-right">{t("list.colAction")}</span>
   </div>
 
-  <div class="rows" role="listbox" aria-label="Áreas de armazenamento">
+  <div class="rows" role="listbox" aria-label={t("list.listboxAria")}>
     {#if observations.length === 0}
       <div class="empty-state">
         {#if isScanning}
           <p class="empty-title">
-            {mode === "dumps" ? "Procurando arquivos .hprof…" : "Medindo áreas de armazenamento…"}
+            {mode === "dumps" ? t("list.emptyScanningDumps") : t("list.emptyScanningAreas")}
           </p>
-          <p class="empty-sub">
-            Os resultados aparecem em tempo real conforme cada medição termina.
-          </p>
+          <p class="empty-sub">{t("list.emptyScanningSub")}</p>
         {:else if mode === "dumps"}
-          <p class="empty-title">Nenhum dump .hprof encontrado.</p>
-          <p class="empty-sub">
-            Nenhum arquivo corresponde às pastas e filtros definidos em Configurações.
-          </p>
+          <p class="empty-title">{t("list.emptyDumpsTitle")}</p>
+          <p class="empty-sub">{t("list.emptyDumpsSub")}</p>
         {:else if drillStack.length > 0}
-          <p class="empty-title">Pasta sem itens listáveis.</p>
-          <p class="empty-sub">
-            Ative “Arquivos grandes” acima ou volte para a Visão Geral.
-          </p>
+          <p class="empty-title">{t("list.emptyFolderTitle")}</p>
+          <p class="empty-sub">{t("list.emptyFolderSub")}</p>
         {:else}
-          <p class="empty-title">Nenhuma área medida ainda.</p>
-          <p class="empty-sub">Clique em Nova varredura na barra superior para iniciar o diagnóstico.</p>
+          <p class="empty-title">{t("list.emptyDefaultTitle")}</p>
+          <p class="empty-sub">{t("list.emptyDefaultSub")}</p>
         {/if}
       </div>
     {:else if measured.length === 0 && attention.length === 0 && hiddenSmallCount > 0}
       <div class="empty-state">
         <p class="empty-title">
-          Todos os {hiddenSmallCount} item(ns) estão abaixo de {minDisplayMiB} MiB.
+          {t("list.allBelowMinTitle", { count: hiddenSmallCount, mib: minDisplayMiB })}
         </p>
-        <p class="empty-sub">
-          Ajuste o limite mínimo em Configurações ou exiba temporariamente todos os itens.
-        </p>
+        <p class="empty-sub">{t("list.allBelowMinSub")}</p>
         <button
           type="button"
           class="btn"
           style="margin-top: 8px"
           onclick={() => (showAllBelowMin = true)}
         >
-          Mostrar todos ({hiddenSmallCount})
+          {t("list.showAll", { count: hiddenSmallCount })}
         </button>
       </div>
     {:else}
@@ -377,14 +477,14 @@
               <input
                 type="checkbox"
                 checked={checkedPaths.has(obs.path)}
-                aria-label={`Selecionar ${displayLabel(obs)}`}
+                aria-label={t("list.selectAria", { label: displayLabel(obs) })}
                 onclick={(e) => e.stopPropagation()}
                 onchange={(e) => onToggleCheck(obs.path, e.currentTarget.checked)}
               />
             {/if}
           </div>
 
-          <div class="row-size">{formatBinaryBytes(obs.allocatedBytes)}</div>
+          <div class="row-size">{formatBinaryBytes(obs.allocatedBytes, locale)}</div>
 
           <div class="row-main">
             <div class="row-path" title={obs.path}>{displayLabel(obs)}</div>
@@ -404,7 +504,9 @@
           <div class="row-action">
             {#if obs.canDrill}
               {#if critical}
-                <span class="tag danger" title="Área crítica — clique na linha para ver o motivo">Crítico</span>
+                <span class="tag danger" title={t("list.tagCriticalTitle")}>
+                  {t("list.tagCritical")}
+                </span>
               {/if}
               <button
                 type="button"
@@ -414,16 +516,18 @@
                   onDrill(obs.path);
                 }}
               >
-                Abrir
+                {t("list.btnOpen")}
               </button>
             {:else if critical}
-              <span class="tag danger" title="Não apagar manualmente — clique para ver o motivo">Não apagar</span>
+              <span class="tag danger" title={t("list.tagDoNotDeleteTitle")}>
+                {t("list.tagDoNotDelete")}
+              </span>
             {:else if obs.actionMode === "quarantine" && obs.eligible}
-              <span class="tag safe">Reversível</span>
+              <span class="tag safe">{t("list.tagReversible")}</span>
             {:else if obs.actionMode === "guided"}
-              <span class="tag">Guiado</span>
+              <span class="tag">{t("list.tagGuided")}</span>
             {:else}
-              <span class="tag">Somente leitura</span>
+              <span class="tag">{t("list.tagReadOnly")}</span>
             {/if}
           </div>
         </div>
@@ -431,7 +535,7 @@
 
       {#if attention.length > 0}
         <div class="section-divider">
-          <span>Incompletas ou bloqueadas ({attention.length}) — não contadas como vazias</span>
+          <span>{t("list.attentionDivider", { count: attention.length })}</span>
         </div>
 
         {#each attention as obs (obs.path)}
@@ -448,7 +552,7 @@
           >
             <div class="row-check"></div>
 
-            <div class="row-size warn-text">{formatStatusShort(obs.status)}</div>
+            <div class="row-size warn-text">{formatStatusShort(obs.status, locale)}</div>
 
             <div class="row-main">
               <div class="row-path" title={obs.path}>{displayLabel(obs)}</div>
@@ -466,10 +570,10 @@
                     onRetry(obs.path, 120);
                   }}
                 >
-                  {isRetrying ? "Retomando…" : "Retomar (120s)"}
+                  {isRetrying ? t("list.btnResuming") : t("list.btnResume")}
                 </button>
               {:else if obs.status === "permission_denied"}
-                <span class="tag warn">Acesso Total</span>
+                <span class="tag warn">{t("list.tagFullDiskAccess")}</span>
               {/if}
             </div>
           </div>
@@ -480,16 +584,18 @@
 
   <div class="list-footer">
     {#if checkedSummary.count === 0}
-      <span>Selecione itens elegíveis para mover à Quarentena reversível.</span>
-      <span class="mono footer-note">APFS · somente leitura até agir</span>
+      <span>{t("list.footerEmpty")}</span>
+      <span class="mono footer-note">{t("list.footerNote")}</span>
     {:else}
       <span>
-        <strong>{checkedSummary.count}</strong> selecionado(s) ·
-        <span class="mono">{formatBinaryBytes(checkedSummary.bytes)}</span> alocados
+        {t("list.footerSelected", {
+          count: checkedSummary.count,
+          size: formatBinaryBytes(checkedSummary.bytes, locale)
+        })}
       </span>
       <div class="footer-actions">
         <button type="button" class="btn btn-subtle" disabled={stagingBusy} onclick={onClearChecks}>
-          Limpar
+          {t("list.btnClear")}
         </button>
         <button
           type="button"
@@ -497,7 +603,7 @@
           disabled={stagingBusy}
           onclick={() => onBulkStage(checkedSummary.paths)}
         >
-          {stagingBusy ? "Movendo…" : "Mover para Quarentena"}
+          {stagingBusy ? t("list.btnStaging") : t("list.btnStage")}
         </button>
       </div>
     {/if}
@@ -580,6 +686,131 @@
 
   .meta-text {
     white-space: nowrap;
+  }
+
+  .snapshot-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .snapshot-pill:hover {
+    color: var(--text-primary);
+    background: var(--row-hover);
+  }
+
+  .snapshot-pill.has-snapshots {
+    color: var(--warn);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  .snapshot-pill.has-snapshots:hover {
+    filter: brightness(0.97);
+  }
+
+  .snapshot-pill.active {
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+
+  .export-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .export-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .export-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--row-hover);
+  }
+
+  .export-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .export-caret {
+    font-size: 9px;
+    line-height: 1;
+  }
+
+  .export-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 264px;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    text-align: left;
+  }
+
+  .export-option {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-ui);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .export-option:hover {
+    background: var(--row-hover);
+  }
+
+  .export-option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .export-option strong {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .export-option span {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-secondary);
   }
 
   .legend-anchor {

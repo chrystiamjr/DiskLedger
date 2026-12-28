@@ -39,6 +39,7 @@ export interface Observation {
   actionMode: ActionMode;
   eligible: boolean;
   hint: string;
+  hintKey?: string;
   guidedCommand: string;
   detail: string;
   allocatedBytes: number | null;
@@ -98,7 +99,12 @@ export interface PresetToggles {
   hprofDumps: boolean;
 }
 
+export type LanguagePreference = "auto" | "en-US" | "pt-BR";
+
+export type Locale = "en-US" | "pt-BR";
+
 export interface Settings {
+  language: LanguagePreference;
   presets: PresetToggles;
   customRoots: string[];
   dumpScanFolders: string[];
@@ -120,3 +126,34 @@ export type ActiveTab = "overview" | "dumps" | "quarantine" | "settings";
 export type ScanMode = "full" | "overview" | "inspect" | "retry" | "dumps";
 
 export type ThemeMode = "light" | "dark";
+
+export type SnapshotKind = "timemachine" | "system";
+
+export interface LocalSnapshot {
+  name: string;
+  volume: string;
+  dateToken?: string;
+  createdAtUnix?: number;
+  kind: SnapshotKind;
+  guidedDeleteCommand?: string;
+}
+
+export interface SnapshotReport {
+  available: boolean;
+  unavailableReason?: string;
+  detail?: string;
+  snapshots: LocalSnapshot[];
+  guidedThinCommand: string;
+  checkedAtUnix: number;
+}
+
+export type ReportFormat = "json" | "markdown";
+
+export interface ExportReportResult {
+  saved: boolean;
+  cancelled: boolean;
+  path?: string;
+  displayPath?: string;
+  format: ReportFormat;
+  bytesWritten: number;
+}

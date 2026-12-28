@@ -43,6 +43,7 @@ type Observation struct {
 	ActionMode     policy.ActionMode `json:"actionMode"`
 	Eligible       bool              `json:"eligible"`
 	Hint           string            `json:"hint"`
+	HintKey        string            `json:"hintKey,omitempty"`
 	GuidedCommand  string            `json:"guidedCommand"`
 	Detail         string            `json:"detail"`
 	AllocatedBytes *int64            `json:"allocatedBytes"`

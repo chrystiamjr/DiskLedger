@@ -1,17 +1,18 @@
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 export function parseReviewCommand(rawBody) {
-  const text = String(rawBody ?? "").trim();
-  if (!text || text.includes("\n")) {
+  const normalized = String(rawBody ?? "").replace(/\r\n/g, "\n");
+  const firstLine = normalized.split("\n")[0].trim();
+  if (!firstLine) {
     return null;
   }
-  if (text === "/reviewed") {
+  if (firstLine === "/reviewed") {
     return { action: "approve", sha: null };
   }
-  if (text === "/revoke-review") {
+  if (firstLine === "/revoke-review") {
     return { action: "revoke", sha: null };
   }
-  const parts = text.split(/\s+/);
+  const parts = firstLine.split(/\s+/);
   if (parts.length === 2 && SHA_RE.test(parts[1])) {
     if (parts[0] === "/reviewed") {
       return { action: "approve", sha: parts[1] };
@@ -21,6 +22,11 @@ export function parseReviewCommand(rawBody) {
     }
   }
   return null;
+}
+
+export function isBareApproveCommand(rawBody) {
+  const cmd = parseReviewCommand(rawBody);
+  return cmd?.action === "approve" && cmd.sha === null;
 }
 
 export function activeHumanDecision(comments, headSha, humanReviewers, bindings = []) {

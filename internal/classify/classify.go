@@ -39,6 +39,7 @@ type Result struct {
 	Risk           Risk
 	ReviewPriority int
 	Hint           string
+	HintKey        string
 	GuidedCommand  string
 }
 
@@ -114,11 +115,13 @@ func Path(path, homeDir string) Result {
 		cat = PersonalFiles
 	}
 
+	hint, hintKey := hintFor(cleanPath, cat)
 	return Result{
 		Category:       cat,
 		Risk:           risk,
 		ReviewPriority: reviewPriority(cat),
-		Hint:           hintFor(cleanPath, cat),
+		Hint:           hint,
+		HintKey:        hintKey,
 		GuidedCommand:  guided,
 	}
 }
@@ -137,46 +140,47 @@ func reviewPriority(cat Category) int {
 var pathHints = []struct {
 	marker string
 	hint   string
+	key    string
 }{
-	{"/.gradle/wrapper/dists", "Review downloaded Gradle versions"},
-	{"/.gradle/caches", "Inspect build and dependency caches"},
-	{"/.npm/_npx", "Review npx package installs"},
-	{"/.npm/_cacache", "Inspect npm package cache"},
-	{"/.yarn", "Inspect Yarn packages and versions"},
-	{"/.nvm", "Review installed Node versions"},
-	{"/.pub-cache", "Inspect Dart packages"},
-	{"/.dartServer", "Inspect Dart analysis data"},
-	{"/.local", "Inspect local tools and environments"},
+	{"/.gradle/wrapper/dists", "Review downloaded Gradle versions", "hint.gradle_wrapper"},
+	{"/.gradle/caches", "Inspect build and dependency caches", "hint.gradle_caches"},
+	{"/.npm/_npx", "Review npx package installs", "hint.npm_npx"},
+	{"/.npm/_cacache", "Inspect npm package cache", "hint.npm_cacache"},
+	{"/.yarn", "Inspect Yarn packages and versions", "hint.yarn"},
+	{"/.nvm", "Review installed Node versions", "hint.nvm"},
+	{"/.pub-cache", "Inspect Dart packages", "hint.pub_cache"},
+	{"/.dartServer", "Inspect Dart analysis data", "hint.dart_server"},
+	{"/.local", "Inspect local tools and environments", "hint.local_tools"},
 }
 
-func hintFor(cleanPath string, cat Category) string {
+func hintFor(cleanPath string, cat Category) (string, string) {
 	for _, entry := range pathHints {
 		if strings.Contains(cleanPath, entry.marker) {
-			return entry.hint
+			return entry.hint, entry.key
 		}
 	}
 
 	switch cat {
 	case VirtualDisk:
-		return "Review images/cache in Docker"
+		return "Review images/cache in Docker", "hint.virtual_disk"
 	case Simulators:
-		return "Review devices/runtimes in Xcode"
+		return "Review devices/runtimes in Xcode", "hint.simulators"
 	case CacheLocation, DevelopmentArtifacts:
-		return "Inspect cached packages and builds"
+		return "Inspect cached packages and builds", "hint.cache_artifacts"
 	case DeveloperTools:
-		return "Review SDKs and build artifacts"
+		return "Review SDKs and build artifacts", "hint.developer_tools"
 	case Applications:
-		return "Review apps you no longer use"
+		return "Review apps you no longer use", "hint.applications"
 	case PersonalFiles:
-		return "Review before archiving off-volume"
+		return "Review before archiving off-volume", "hint.personal_files"
 	case PossibleDump:
-		return "Check whether debugging still needs it"
+		return "Check whether debugging still needs it", "hint.possible_dump"
 	case Backups:
-		return "Review retention in the backup app"
+		return "Review retention in the backup app", "hint.backups"
 	case RepositoryMetadata, System:
-		return "Keep; not a cleanup candidate"
+		return "Keep; not a cleanup candidate", "hint.keep_protected"
 	default:
-		return "Open this area to identify its contents"
+		return "Open this area to identify its contents", "hint.open_area"
 	}
 }
 

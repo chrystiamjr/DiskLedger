@@ -1,6 +1,8 @@
 name: Promote Control Room
 
 on:
+  push:
+    branches: [control-room]
   schedule:
     # Every Friday at 16:00 America/Sao_Paulo (UTC-3 = 19:00 UTC)
     - cron: "0 19 * * 5"
@@ -34,22 +36,42 @@ jobs:
       next_tag: ${{ steps.plan.outputs.next_tag }}
       release_sha: ${{ steps.push.outputs.release_sha }}
     steps:
+      - name: Check for existing open promotion PR
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          EXISTING_PR="$(gh pr list --repo "${{ github.repository }}" --base main --head release/control-room --state open --json number --jq '.[0].number // empty')"
+          echo "pr_number=${EXISTING_PR}" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "push" && -z "$EXISTING_PR" ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "Push to control-room with no open promotion PR; waiting for scheduled Friday 16:00 BRT cut or manual dispatch."
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout control-room
+        if: steps.existing.outputs.should_run == 'true'
         uses: actions/checkout@v4
         with:
           ref: control-room
           fetch-depth: 0
 
       - name: Fetch main and tags
+        if: steps.existing.outputs.should_run == 'true'
         run: git fetch origin main --tags
 
       - name: Setup Node.js
+        if: steps.existing.outputs.should_run == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Analyze accumulated commits in control-room
         id: plan
+        if: steps.existing.outputs.should_run == 'true'
         env:
           OVERRIDE_BUMP: ${{ inputs.override_bump || 'auto' }}
         run: |
@@ -95,14 +117,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEXT_TAG: ${{ steps.plan.outputs.next_tag }}
+          EXISTING_PR: ${{ steps.existing.outputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          EXISTING_PR="$(gh pr list --base main --head release/control-room --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$EXISTING_PR" ]]; then
             gh pr edit "$EXISTING_PR" \
               --title "release: ${NEXT_TAG}" \
               --body-file "$RUNNER_TEMP/pr-body.md"
-            echo "Updated existing promotion PR #${EXISTING_PR}."
+            if [[ "$EVENT_NAME" != "push" ]]; then
+              gh pr comment "$EXISTING_PR" \
+                --body "Priority reminder for @chrystiamjr: a promotion PR (\`${NEXT_TAG}\`) is already open and was refreshed with the latest \`control-room\` batch. No duplicate PR was created — please review (\`/reviewed\`) and merge before the next cut."
+              echo "Updated existing promotion PR #${EXISTING_PR} and posted priority reminder."
+            else
+              echo "Auto-synced existing promotion PR #${EXISTING_PR} with latest control-room commits."
+            fi
           else
             gh pr create \
               --base main \
