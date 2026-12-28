@@ -13,8 +13,6 @@ import (
 // macOS sys/attr.h and sys/vnode.h ABI constants used by the Darwin
 // getattrlistbulk(2)/getattrlist(2) walker and platform-independent parser tests.
 const (
-	attrBitMapCount uint16 = 5
-
 	attrCmnName          uint32 = 0x00000001
 	attrCmnDevID         uint32 = 0x00000002
 	attrCmnObjType       uint32 = 0x00000008
@@ -33,9 +31,6 @@ const (
 	attrFileDataLength uint32 = 0x00000200
 
 	attrCmnExtPrivateSize uint32 = 0x00000008
-
-	fsOptNoFollow        uint64 = 0x00000001
-	fsOptAttrCmnExtended uint64 = 0x00000020
 
 	vnodeReg uint32 = 1 // VREG
 	vnodeDir uint32 = 2 // VDIR

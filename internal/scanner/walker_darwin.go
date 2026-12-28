@@ -1,15 +1,70 @@
-//go:build darwin
+//go:build darwin && cgo
 
 package scanner
+
+/*
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/attr.h>
+#include <unistd.h>
+
+static int dl_getattrlist(
+	const char *path,
+	uint32_t commonattr,
+	uint32_t dirattr,
+	uint32_t fileattr,
+	uint32_t forkattr,
+	void *buf,
+	size_t bufsize,
+	unsigned int options,
+	int *out_errno
+) {
+	struct attrlist al;
+	al.bitmapcount = ATTR_BIT_MAP_COUNT;
+	al.reserved = 0;
+	al.commonattr = commonattr;
+	al.volattr = 0;
+	al.dirattr = dirattr;
+	al.fileattr = fileattr;
+	al.forkattr = forkattr;
+	int rc = getattrlist(path, &al, buf, bufsize, options);
+	*out_errno = (rc < 0) ? errno : 0;
+	return rc;
+}
+
+static int dl_getattrlistbulk(
+	int dirfd,
+	uint32_t commonattr,
+	uint32_t dirattr,
+	uint32_t fileattr,
+	uint32_t forkattr,
+	void *buf,
+	size_t bufsize,
+	uint64_t options,
+	int *out_errno
+) {
+	struct attrlist al;
+	al.bitmapcount = ATTR_BIT_MAP_COUNT;
+	al.reserved = 0;
+	al.commonattr = commonattr;
+	al.volattr = 0;
+	al.dirattr = dirattr;
+	al.fileattr = fileattr;
+	al.forkattr = forkattr;
+	int rc = getattrlistbulk(dirfd, &al, buf, bufsize, options);
+	*out_errno = (rc < 0) ? errno : 0;
+	return rc;
+}
+*/
+import "C"
 
 import (
 	"context"
 	"os"
-	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/unix"
 )
 
 // defaultWalker returns the native macOS getattrlistbulk(2) walker with
@@ -20,71 +75,79 @@ func defaultWalker() fsWalker {
 
 type bulkWalker struct{}
 
-func bulkRequestAttrList(mode walkMode) unix.Attrlist {
+type darwinAttrSpec struct {
+	common uint32
+	dir    uint32
+	file   uint32
+	fork   uint32
+}
+
+func bulkRequestAttrSpec(mode walkMode) darwinAttrSpec {
 	if mode == walkModeSizeOnly {
-		return unix.Attrlist{
-			Bitmapcount: attrBitMapCount,
-			Commonattr: attrCmnReturnedAttrs |
+		return darwinAttrSpec{
+			common: attrCmnReturnedAttrs |
 				attrCmnName |
 				attrCmnDevID |
 				attrCmnObjType |
 				attrCmnFileID |
 				attrCmnError,
-			Dirattr:  attrDirMountStatus,
-			Fileattr: attrFileAllocSize,
-			Forkattr: attrCmnExtPrivateSize,
+			dir:  attrDirMountStatus,
+			file: attrFileAllocSize,
+			fork: attrCmnExtPrivateSize,
 		}
 	}
-	return unix.Attrlist{
-		Bitmapcount: attrBitMapCount,
-		Commonattr: attrCmnReturnedAttrs |
+	return darwinAttrSpec{
+		common: attrCmnReturnedAttrs |
 			attrCmnName |
 			attrCmnDevID |
 			attrCmnObjType |
 			attrCmnModTime |
 			attrCmnFileID |
 			attrCmnError,
-		Dirattr:  attrDirMountStatus,
-		Fileattr: attrFileLinkCount | attrFileAllocSize | attrFileDataLength,
-		Forkattr: attrCmnExtPrivateSize,
+		dir:  attrDirMountStatus,
+		file: attrFileLinkCount | attrFileAllocSize | attrFileDataLength,
+		fork: attrCmnExtPrivateSize,
 	}
 }
 
-func singleRequestAttrList() unix.Attrlist {
-	return unix.Attrlist{
-		Bitmapcount: attrBitMapCount,
-		Commonattr: attrCmnReturnedAttrs |
+func singleRequestAttrSpec() darwinAttrSpec {
+	return darwinAttrSpec{
+		common: attrCmnReturnedAttrs |
 			attrCmnDevID |
 			attrCmnObjType |
 			attrCmnModTime |
 			attrCmnFileID,
-		Dirattr:  attrDirMountStatus,
-		Fileattr: attrFileLinkCount | attrFileAllocSize | attrFileDataLength,
-		Forkattr: attrCmnExtPrivateSize,
+		dir:  attrDirMountStatus,
+		file: attrFileLinkCount | attrFileAllocSize | attrFileDataLength,
+		fork: attrCmnExtPrivateSize,
 	}
 }
 
 func (bulkWalker) statPath(path string) (fileStat, error) {
-	pathPtr, err := unix.BytePtrFromString(path)
-	if err != nil {
+	if strings.IndexByte(path, 0) >= 0 {
 		return lstatWalker{}.statPath(path)
 	}
 
-	attrList := singleRequestAttrList()
-	var buf [256]byte
-	_, _, errno := unix.Syscall6(
-		unix.SYS_GETATTRLIST,
-		uintptr(unsafe.Pointer(pathPtr)),
-		uintptr(unsafe.Pointer(&attrList)),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)),
-		uintptr(fsOptNoFollow|fsOptAttrCmnExtended),
-		0,
-	)
-	runtime.KeepAlive(pathPtr)
-	runtime.KeepAlive(&attrList)
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
 
-	if errno != 0 {
+	spec := singleRequestAttrSpec()
+	var buf [256]byte
+	var cErrno C.int
+	rc := C.dl_getattrlist(
+		cPath,
+		C.uint32_t(spec.common),
+		C.uint32_t(spec.dir),
+		C.uint32_t(spec.file),
+		C.uint32_t(spec.fork),
+		unsafe.Pointer(&buf[0]),
+		C.size_t(len(buf)),
+		C.FSOPT_NOFOLLOW|C.FSOPT_ATTR_CMN_EXTENDED,
+		&cErrno,
+	)
+
+	if rc < 0 {
+		errno := syscall.Errno(cErrno)
 		if shouldFallbackToLstat(errno) {
 			return lstatWalker{}.statPath(path)
 		}
@@ -118,19 +181,19 @@ func (bulkWalker) walkDir(
 		return false, ctx.Err()
 	}
 
-	fd, err := unix.Open(dirPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := syscall.Open(dirPath, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return false, &os.PathError{Op: "open", Path: dirPath, Err: err}
 	}
 	defer func() {
-		_ = unix.Close(fd)
+		_ = syscall.Close(fd)
 	}()
 
 	if len(buf) < 4096 {
 		buf = make([]byte, bulkReadBufSize)
 	}
 
-	attrList := bulkRequestAttrList(mode)
+	spec := bulkRequestAttrSpec(mode)
 	emittedAny := false
 
 	for {
@@ -138,29 +201,31 @@ func (bulkWalker) walkDir(
 			return false, ctx.Err()
 		}
 
-		r1, _, errno := unix.Syscall6(
-			unix.SYS_GETATTRLISTBULK,
-			uintptr(fd),
-			uintptr(unsafe.Pointer(&attrList)),
-			uintptr(unsafe.Pointer(&buf[0])),
-			uintptr(len(buf)),
-			uintptr(fsOptAttrCmnExtended),
-			0,
+		var cErrno C.int
+		rc := C.dl_getattrlistbulk(
+			C.int(fd),
+			C.uint32_t(spec.common),
+			C.uint32_t(spec.dir),
+			C.uint32_t(spec.file),
+			C.uint32_t(spec.fork),
+			unsafe.Pointer(&buf[0]),
+			C.size_t(len(buf)),
+			C.FSOPT_ATTR_CMN_EXTENDED,
+			&cErrno,
 		)
-		runtime.KeepAlive(&attrList)
-		runtime.KeepAlive(buf)
 
-		if errno != 0 {
-			if errno == unix.EINTR {
+		if rc < 0 {
+			errno := syscall.Errno(cErrno)
+			if errno == syscall.EINTR {
 				continue
 			}
-			if !emittedAny && (shouldFallbackToLstat(errno) || errno == unix.ERANGE) {
+			if !emittedAny && (shouldFallbackToLstat(errno) || errno == syscall.ERANGE) {
 				return lstatWalker{}.walkDir(ctx, dirPath, nil, mode, fn)
 			}
 			return false, &os.PathError{Op: "readdir", Path: dirPath, Err: errno}
 		}
 
-		count := int(r1)
+		count := int(rc)
 		if count == 0 {
 			return true, nil
 		}
@@ -181,7 +246,7 @@ func (bulkWalker) walkDir(
 
 func shouldFallbackToLstat(errno syscall.Errno) bool {
 	switch errno {
-	case unix.ENOTSUP, unix.EOPNOTSUPP, unix.ENOSYS, unix.EINVAL:
+	case syscall.ENOTSUP, syscall.EOPNOTSUPP, syscall.ENOSYS, syscall.EINVAL:
 		return true
 	default:
 		return false
