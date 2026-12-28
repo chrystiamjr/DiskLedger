@@ -7,6 +7,7 @@
     formatElapsed,
     formatObservationHint,
     formatStatusShort,
+    hasSharedApfsBlocks,
     isCriticalProtected,
     pruneOverlappingPaths,
     shortenHomePath,
@@ -484,7 +485,14 @@
             {/if}
           </div>
 
-          <div class="row-size">{formatBinaryBytes(obs.allocatedBytes, locale)}</div>
+          <div class="row-size">
+            <div>{formatBinaryBytes(obs.allocatedBytes, locale)}</div>
+            {#if hasSharedApfsBlocks(obs)}
+              <div class="row-private" title={t("list.reclaimableTitle")}>
+                {t("list.reclaimableShort", { size: formatBinaryBytes(obs.privateBytes, locale) })}
+              </div>
+            {/if}
+          </div>
 
           <div class="row-main">
             <div class="row-path" title={obs.path}>{displayLabel(obs)}</div>
@@ -937,7 +945,7 @@
 
   .list-header {
     display: grid;
-    grid-template-columns: 24px 92px minmax(0, 1fr) 144px;
+    grid-template-columns: 24px 108px minmax(0, 1fr) 144px;
     gap: 10px;
     padding: 7px 14px;
     font-size: 11px;
@@ -960,7 +968,7 @@
 
   .row {
     display: grid;
-    grid-template-columns: 24px 92px minmax(0, 1fr) 144px;
+    grid-template-columns: 24px 108px minmax(0, 1fr) 144px;
     gap: 10px;
     align-items: center;
     padding: 9px 14px;
@@ -996,6 +1004,13 @@
     color: var(--warn);
     font-weight: 500;
     font-size: 11px;
+  }
+
+  .row-private {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-top: 1px;
   }
 
   .row-main {

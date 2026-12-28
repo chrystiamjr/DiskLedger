@@ -109,6 +109,9 @@ export const ptBR: Record<MessageKey, string> = {
   "list.subHardlink": "hard link duplicado",
   "list.subSymlink": "symlink ignorado",
   "list.subMount": "outro volume ignorado",
+  "list.reclaimableShort": "{size} liberável",
+  "list.reclaimableTitle":
+    "Privado / realmente liberável no APFS (descontando blocos compartilhados por clones ou snapshots locais)",
   "list.footerEmpty": "Selecione itens elegíveis para mover à Quarentena reversível.",
   "list.footerNote": "APFS · somente leitura até agir",
   "list.footerSelected": "{count} selecionado(s) · {size} alocados",
@@ -121,6 +124,7 @@ export const ptBR: Record<MessageKey, string> = {
   "insp.empty":
     "Selecione uma linha para inspecionar o caminho completo, bytes alocados vs. lógicos e a ação segura disponível.",
   "insp.allocatedLabel": "Alocado em disco",
+  "insp.privateLabel": "Privado / Liberável",
   "insp.logicalLabel": "Tamanho lógico",
   "insp.riskLabel": "Risco",
   "insp.modeLabel": "Modo",
@@ -134,6 +138,8 @@ export const ptBR: Record<MessageKey, string> = {
   "insp.guidanceLabel": "Orientação:",
   "insp.sparseDetail":
     "Arquivo esparso: o tamanho lógico ({logical}) excede os blocos alocados ({allocated}). Apenas blocos alocados consomem disco.",
+  "insp.sharedApfsDetail":
+    "Blocos compartilhados no APFS: {shared} de {allocated} estão retidos por clones ou snapshots locais; apagar agora liberaria cerca de {private} imediatamente.",
   "insp.apfsNote":
     "Em APFS, espaço alocado não garante recuperação imediata ao apagar (clones, snapshots locais e hard links podem manter os blocos).",
   "insp.guidedCmdLabel": "Comando somente leitura",

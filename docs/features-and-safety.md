@@ -51,8 +51,8 @@ Other state paths used by DiskLedger:
 
 ## APFS & macOS Caveats
 
-- **Allocated vs. logical size:** The scanner reports allocated disk blocks (`st_blocks * 512`) alongside logical file size (`st_size`). Sparse files (such as VM disks or databases) can show much smaller allocated sizes than their logical sizes.
-- **APFS clones & local snapshots:** Purging files frees their blocks only when no APFS clone or local Time Machine snapshot still references them. You can inspect local snapshots with `tmutil listlocalsnapshots /`.
+- **Allocated, Private / Reclaimable, and logical size:** On macOS APFS, the scanner uses `getattrlistbulk(2)` / `getattrlist(2)` (with automatic `lstat` fallback on non-APFS or non-macOS systems) to report allocated disk blocks (`ATTR_FILE_ALLOCSIZE` / `st_blocks * 512`), immediately reclaimable private bytes (`ATTR_CMNEXT_PRIVATESIZE`, discounting blocks shared by APFS clones and local snapshots), and logical file size (`st_size`). Sparse files (such as VM disks or databases) can show much smaller allocated sizes than their logical sizes.
+- **APFS clones & local snapshots:** When blocks are retained by APFS clones or local Time Machine snapshots, **Private / Reclaimable** is lower than **Allocated**, highlighting how much space deleting the item would free immediately. You can inspect local snapshots in the Snapshots panel or with `tmutil listlocalsnapshots /`.
 - **Hard links, symlinks, and mount boundaries:** Hard links are deduplicated by `(dev, ino)` during directory measurement so shared blocks are not double-counted. Symlinks are never followed and mount points (`st_dev` changes) are never crossed.
 - **macOS TCC permissions:** Protected directories (e.g., `~/Library/Mail`, `~/Library/Safari`) report `permission_denied` distinctly from `timeout`. Grant **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access** when you want to measure them.
 - **Same-volume quarantine:** Staging requires the target and `~/.local/state/diskledger/quarantine` to reside on the same filesystem volume so every move is atomic and reversible.

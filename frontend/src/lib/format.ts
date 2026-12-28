@@ -23,6 +23,27 @@ export function formatBinaryBytes(
   return `${formatted} ${BINARY_UNITS[unitIndex]}`;
 }
 
+export function hasSharedApfsBlocks(
+  obs: Pick<Observation, "allocatedBytes" | "privateBytes">
+): boolean {
+  return (
+    obs.allocatedBytes != null &&
+    obs.privateBytes != null &&
+    obs.allocatedBytes > 0 &&
+    obs.privateBytes >= 0 &&
+    obs.privateBytes < obs.allocatedBytes
+  );
+}
+
+export function sharedApfsBytes(
+  obs: Pick<Observation, "allocatedBytes" | "privateBytes">
+): number {
+  if (!hasSharedApfsBlocks(obs)) {
+    return 0;
+  }
+  return (obs.allocatedBytes ?? 0) - (obs.privateBytes ?? 0);
+}
+
 export function shortenHomePath(path: string, homeDir?: string): string {
   if (!path || !homeDir) {
     return path;
