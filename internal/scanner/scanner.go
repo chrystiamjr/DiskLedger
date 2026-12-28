@@ -32,17 +32,21 @@ type devInode struct {
 }
 
 type fileStat struct {
-	dev            uint64
-	ino            uint64
-	allocatedBytes int64
-	logicalBytes   int64
-	hardLinks      int
-	modTimeUnix    int64
-	kind           string
+	dev             uint64
+	ino             uint64
+	allocatedBytes  int64
+	logicalBytes    int64
+	privateBytes    int64
+	hasPrivateBytes bool
+	hardLinks       int
+	modTimeUnix     int64
+	kind            string
+	isMountPoint    bool
 }
 
 type dirMeasureResult struct {
 	allocatedBytes *int64
+	privateBytes   *int64
 	status         Status
 	detail         string
 	modTimeUnix    int64
@@ -270,6 +274,17 @@ func InspectRoot(
 	onObs func(Observation),
 	onProgress func(ProgressEvent),
 ) ([]Observation, error) {
+	return inspectRootWithWalker(ctx, root, opts, defaultWalker(), onObs, onProgress)
+}
+
+func inspectRootWithWalker(
+	ctx context.Context,
+	root string,
+	opts Options,
+	walker fsWalker,
+	onObs func(Observation),
+	onProgress func(ProgressEvent),
+) ([]Observation, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -280,7 +295,7 @@ func InspectRoot(
 	budgetCtx, cancelBudget := context.WithTimeout(ctx, opts.Budget)
 	defer cancelBudget()
 
-	rootInfo, err := os.Lstat(cleanRoot)
+	rootMeta, err := walker.statPath(cleanRoot)
 	if err != nil {
 		if isPermissionErr(err) {
 			obs := buildObservation(
@@ -303,7 +318,6 @@ func InspectRoot(
 		return nil, fmt.Errorf("lstat %q: %w", cleanRoot, err)
 	}
 
-	rootMeta := extractFileStat(rootInfo)
 	if rootMeta.kind == "symlink" {
 		obs := buildObservation(
 			cleanRoot,
@@ -323,10 +337,11 @@ func InspectRoot(
 		return []Observation{obs}, nil
 	}
 	if rootMeta.kind != "directory" {
-		var allocPtr, logPtr *int64
+		var allocPtr, logPtr, privPtr *int64
 		if rootMeta.kind == "file" {
 			allocPtr = ptrInt64(rootMeta.allocatedBytes)
 			logPtr = ptrInt64(rootMeta.logicalBytes)
+			privPtr = privatePtr(rootMeta)
 		}
 		obs := buildObservation(
 			cleanRoot,
@@ -340,13 +355,14 @@ func InspectRoot(
 			"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
 			opts.HomeDir,
 		)
+		obs.PrivateBytes = privPtr
 		if onObs != nil {
 			onObs(obs)
 		}
 		return []Observation{obs}, nil
 	}
 
-	entries, err := os.ReadDir(cleanRoot)
+	entries, _, err := walker.readDir(budgetCtx, cleanRoot, nil)
 	if err != nil {
 		if isPermissionErr(err) {
 			obs := buildObservation(
@@ -371,19 +387,26 @@ func InspectRoot(
 
 	type childItem struct {
 		path     string
+		name     string
 		priority int
+		entry    dirEntry
 	}
 	children := make([]childItem, 0, len(entries))
 	for _, entry := range entries {
-		childPath := filepath.Join(cleanRoot, entry.Name())
+		childPath := filepath.Join(cleanRoot, entry.name)
 		cls := classify.Path(childPath, opts.HomeDir)
 		children = append(children, childItem{
 			path:     childPath,
+			name:     entry.name,
 			priority: cls.ReviewPriority,
+			entry:    entry,
 		})
 	}
 	sort.SliceStable(children, func(i, j int) bool {
-		return children[i].priority < children[j].priority
+		if children[i].priority != children[j].priority {
+			return children[i].priority < children[j].priority
+		}
+		return children[i].name < children[j].name
 	})
 	if len(children) > opts.MaxChildren {
 		children = children[:opts.MaxChildren]
@@ -433,9 +456,8 @@ func InspectRoot(
 			continue
 		}
 
-		info, err := os.Lstat(child.path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+		if child.entry.entryErr != nil {
+			if errors.Is(child.entry.entryErr, os.ErrNotExist) || errors.Is(child.entry.entryErr, syscall.ENOENT) {
 				cbMu.Lock()
 				if total > completed {
 					total--
@@ -443,7 +465,7 @@ func InspectRoot(
 				cbMu.Unlock()
 				continue
 			}
-			if isPermissionErr(err) {
+			if isPermissionErr(child.entry.entryErr) {
 				emit(buildObservation(
 					child.path,
 					"directory",
@@ -460,7 +482,7 @@ func InspectRoot(
 			continue
 		}
 
-		meta := extractFileStat(info)
+		meta := child.entry.stat
 		switch {
 		case meta.kind == "symlink":
 			emit(buildObservation(
@@ -475,7 +497,7 @@ func InspectRoot(
 				"Symlink skipped; targets are not followed.",
 				opts.HomeDir,
 			))
-		case meta.dev != rootMeta.dev:
+		case meta.isMountPoint || meta.dev != rootMeta.dev:
 			emit(buildObservation(
 				child.path,
 				"mount",
@@ -508,7 +530,7 @@ func InspectRoot(
 				))
 			} else {
 				seenFiles[key] = child.path
-				emit(buildObservation(
+				obs := buildObservation(
 					child.path,
 					"file",
 					StatusComplete,
@@ -519,7 +541,9 @@ func InspectRoot(
 					"",
 					"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
 					opts.HomeDir,
-				))
+				)
+				obs.PrivateBytes = privatePtr(meta)
+				emit(obs)
 			}
 		default:
 			emit(buildObservation(
@@ -577,7 +601,7 @@ func InspectRoot(
 						)
 					default:
 						areaCtx, cancelArea := context.WithTimeout(budgetCtx, opts.Timeout)
-						res := measureDir(ctx, budgetCtx, areaCtx, dirPath, &rootDev)
+						res := measureDirWithWalker(ctx, budgetCtx, areaCtx, dirPath, &rootDev, walker)
 						cancelArea()
 						obs = obsFromDirResult(dirPath, res, opts.HomeDir)
 					}
@@ -590,7 +614,7 @@ func InspectRoot(
 
 	// Optional recursive large-file search (same filesystem, no symlinks).
 	if opts.IncludeFiles && ctx.Err() == nil && budgetCtx.Err() == nil {
-		findLargeFiles(ctx, budgetCtx, cleanRoot, rootMeta.dev, opts, seenFiles, emittedFiles, emit)
+		findLargeFilesWithWalker(ctx, budgetCtx, cleanRoot, rootMeta.dev, opts, walker, seenFiles, emittedFiles, emit)
 	}
 
 	if ctx.Err() != nil {
@@ -606,6 +630,17 @@ func ScanDumps(
 	ctx context.Context,
 	cfg config.Config,
 	homeDir string,
+	onObs func(Observation),
+	excludedPaths ...string,
+) ([]Observation, error) {
+	return scanDumpsWithWalker(ctx, cfg, homeDir, defaultWalker(), onObs, excludedPaths...)
+}
+
+func scanDumpsWithWalker(
+	ctx context.Context,
+	cfg config.Config,
+	homeDir string,
+	walker fsWalker,
 	onObs func(Observation),
 	excludedPaths ...string,
 ) ([]Observation, error) {
@@ -633,6 +668,7 @@ func ScanDumps(
 	seenPaths := make(map[string]struct{})
 	seenInodes := make(map[devInode]string)
 	var results []Observation
+	bulkBuf := make([]byte, bulkReadBufSize)
 
 	for _, rawRoot := range cfg.ScanFolders {
 		if ctx.Err() != nil {
@@ -647,7 +683,7 @@ func ScanDumps(
 		// Resolve only macOS OS root symlinks (/tmp, /var, /etc -> private/*);
 		// skip arbitrary user-configured symlinks without following them.
 		resolvedRoot := cleanRoot
-		if info, err := os.Lstat(cleanRoot); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if meta, err := walker.statPath(cleanRoot); err == nil && meta.kind == "symlink" {
 			if isMacOSRootSymlink(cleanRoot) {
 				resolvedRoot = "/private" + cleanRoot
 			} else {
@@ -655,11 +691,11 @@ func ScanDumps(
 			}
 		}
 
-		rootInfo, err := os.Lstat(resolvedRoot)
-		if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		rootMeta, err := walker.statPath(resolvedRoot)
+		if err != nil || rootMeta.kind != "directory" {
 			continue
 		}
-		rootDev := extractFileStat(rootInfo).dev
+		rootDev := rootMeta.dev
 
 		stack := []string{resolvedRoot}
 		for len(stack) > 0 {
@@ -673,10 +709,13 @@ func ScanDumps(
 				continue
 			}
 
-			entries, err := os.ReadDir(curDir)
+			entries, _, err := walker.readDir(ctx, curDir, bulkBuf)
 			if err != nil {
 				continue
 			}
+			sort.Slice(entries, func(i, j int) bool {
+				return entries[i].name < entries[j].name
+			})
 
 			// Push subdirectories in reverse order so stack pops in sorted order.
 			var subDirs []string
@@ -684,7 +723,10 @@ func ScanDumps(
 				if ctx.Err() != nil {
 					return results, ctx.Err()
 				}
-				name := entry.Name()
+				if entry.entryErr != nil {
+					continue
+				}
+				name := entry.name
 				entryPath := filepath.Join(curDir, name)
 
 				if isOSExcludedPath(entryPath) ||
@@ -692,16 +734,9 @@ func ScanDumps(
 					matchesExcluded(entryPath, name, cfg.ExcludedPatterns) {
 					continue
 				}
-				if entry.Type()&os.ModeSymlink != 0 {
-					continue
-				}
 
-				info, err := os.Lstat(entryPath)
-				if err != nil {
-					continue
-				}
-				meta := extractFileStat(info)
-				if meta.kind == "symlink" || meta.dev != rootDev {
+				meta := entry.stat
+				if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
 					continue
 				}
 
@@ -719,7 +754,7 @@ func ScanDumps(
 				if meta.logicalBytes < minSizeBytes {
 					continue
 				}
-				if minAge > 0 && now.Sub(info.ModTime()) < minAge {
+				if minAge > 0 && now.Sub(time.Unix(meta.modTimeUnix, 0)) < minAge {
 					continue
 				}
 
@@ -755,6 +790,7 @@ func ScanDumps(
 						"Heap dump metadata snapshot; allocated bytes use 512-byte stat blocks.",
 						homeDir,
 					)
+					obs.PrivateBytes = privatePtr(meta)
 				}
 				results = append(results, obs)
 				if onObs != nil {
@@ -775,12 +811,16 @@ func ScanDumps(
 }
 
 func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDir string) Observation {
+	return measureRootWithWalker(parentCtx, budgetCtx, areaCtx, rootPath, homeDir, defaultWalker())
+}
+
+func measureRootWithWalker(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDir string, walker fsWalker) Observation {
 	if areaCtx.Err() != nil {
 		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
 		return buildObservation(rootPath, "directory", st, nil, nil, 0, 0, "", detail, homeDir)
 	}
 
-	info, err := os.Lstat(rootPath)
+	meta, err := walker.statPath(rootPath)
 	if err != nil {
 		if isPermissionErr(err) {
 			return buildObservation(
@@ -826,7 +866,6 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 		)
 	}
 
-	meta := extractFileStat(info)
 	switch meta.kind {
 	case "symlink":
 		return buildObservation(
@@ -842,7 +881,7 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 			homeDir,
 		)
 	case "file":
-		return buildObservation(
+		obs := buildObservation(
 			rootPath,
 			"file",
 			StatusComplete,
@@ -854,8 +893,10 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 			"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
 			homeDir,
 		)
+		obs.PrivateBytes = privatePtr(meta)
+		return obs
 	case "directory":
-		res := measureDir(parentCtx, budgetCtx, areaCtx, rootPath, nil)
+		res := measureDirWithWalker(parentCtx, budgetCtx, areaCtx, rootPath, nil, walker)
 		return obsFromDirResult(rootPath, res, homeDir)
 	default:
 		return buildObservation(
@@ -878,12 +919,21 @@ func measureDir(
 	rootPath string,
 	expectedDev *uint64,
 ) dirMeasureResult {
+	return measureDirWithWalker(parentCtx, budgetCtx, areaCtx, rootPath, expectedDev, defaultWalker())
+}
+
+func measureDirWithWalker(
+	parentCtx, budgetCtx, areaCtx context.Context,
+	rootPath string,
+	expectedDev *uint64,
+	walker fsWalker,
+) dirMeasureResult {
 	if areaCtx.Err() != nil {
 		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
 		return dirMeasureResult{kind: "directory", status: st, detail: detail}
 	}
 
-	rootInfo, err := os.Lstat(rootPath)
+	rootMeta, err := walker.statPath(rootPath)
 	if err != nil {
 		if isPermissionErr(err) {
 			return dirMeasureResult{
@@ -907,7 +957,6 @@ func measureDir(
 		}
 	}
 
-	rootMeta := extractFileStat(rootInfo)
 	if rootMeta.kind == "symlink" {
 		return dirMeasureResult{
 			kind:        "symlink",
@@ -925,52 +974,22 @@ func measureDir(
 		}
 	}
 
-	rootEntries, err := os.ReadDir(rootPath)
-	if err != nil {
-		if isPermissionErr(err) {
-			return dirMeasureResult{
-				kind:        "directory",
-				status:      StatusPermissionDenied,
-				detail:      "Permission denied reading directory; grant Full Disk Access in macOS Privacy & Security if needed.",
-				modTimeUnix: rootMeta.modTimeUnix,
-			}
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			return dirMeasureResult{
-				kind:        "directory",
-				status:      StatusNotScanned,
-				detail:      "Directory does not exist.",
-				modTimeUnix: rootMeta.modTimeUnix,
-				missing:     true,
-			}
-		}
-		if areaCtx.Err() != nil {
-			st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
-			return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
-		}
-		return dirMeasureResult{
-			kind:        "directory",
-			status:      StatusPartial,
-			detail:      fmt.Sprintf("Cannot read directory: %v", err),
-			modTimeUnix: rootMeta.modTimeUnix,
-		}
-	}
-	if areaCtx.Err() != nil {
-		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
-		return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
-	}
-
+	bulkBuf := make([]byte, bulkReadBufSize)
 	rootDev := rootMeta.dev
 	seen := make(map[devInode]struct{}, 64)
 	seen[devInode{dev: rootMeta.dev, ino: rootMeta.ino}] = struct{}{}
 	totalBytes := rootMeta.allocatedBytes
+	totalPrivate := int64(0)
+	anyPrivate := rootMeta.hasPrivateBytes
+	if rootMeta.hasPrivateBytes {
+		totalPrivate = rootMeta.privateBytes
+	}
+	sawRegularFile := false
+	usedBulk := false
 	unreadable := 0
 
-	type pendingDir struct {
-		path    string
-		entries []os.DirEntry
-	}
-	stack := []pendingDir{{path: rootPath, entries: rootEntries}}
+	stack := []string{rootPath}
+	isRoot := true
 
 	for len(stack) > 0 {
 		if areaCtx.Err() != nil {
@@ -978,59 +997,80 @@ func measureDir(
 			return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
 		}
 
-		cur := stack[len(stack)-1]
+		curPath := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 
-		entries := cur.entries
-		if entries == nil {
-			var readErr error
-			entries, readErr = os.ReadDir(cur.path)
+		var cancelled bool
+		dirUsedBulk, readErr := walker.walkDir(areaCtx, curPath, bulkBuf, walkModeSizeOnly, func(name string, meta fileStat, entryErr error) bool {
 			if areaCtx.Err() != nil {
-				st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
-				return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
+				cancelled = true
+				return false
 			}
-			if readErr != nil {
-				if !errors.Is(readErr, os.ErrNotExist) {
+			if entryErr != nil {
+				if !errors.Is(entryErr, os.ErrNotExist) && !errors.Is(entryErr, syscall.ENOENT) {
 					unreadable++
 				}
-				continue
+				return true
 			}
-		}
-
-		for _, entry := range entries {
-			if areaCtx.Err() != nil {
-				st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
-				return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
-			}
-
-			if entry.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-
-			entryPath := filepath.Join(cur.path, entry.Name())
-			info, statErr := os.Lstat(entryPath)
-			if statErr != nil {
-				if !errors.Is(statErr, os.ErrNotExist) {
-					unreadable++
-				}
-				continue
-			}
-
-			meta := extractFileStat(info)
-			if meta.kind == "symlink" || meta.dev != rootDev {
-				continue
+			if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
+				return true
 			}
 
 			key := devInode{dev: meta.dev, ino: meta.ino}
 			if _, dup := seen[key]; !dup {
 				seen[key] = struct{}{}
 				totalBytes += meta.allocatedBytes
+				if meta.hasPrivateBytes {
+					totalPrivate += meta.privateBytes
+					anyPrivate = true
+				}
 			}
 
-			if meta.kind == "directory" {
-				stack = append(stack, pendingDir{path: entryPath})
+			if meta.kind == "file" {
+				sawRegularFile = true
+			} else if meta.kind == "directory" && name != "" {
+				stack = append(stack, filepath.Join(curPath, name))
+			}
+			return true
+		})
+		if dirUsedBulk {
+			usedBulk = true
+		}
+		if cancelled || areaCtx.Err() != nil {
+			st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
+			return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
+		}
+		if readErr != nil {
+			if isRoot {
+				if isPermissionErr(readErr) {
+					return dirMeasureResult{
+						kind:        "directory",
+						status:      StatusPermissionDenied,
+						detail:      "Permission denied reading directory; grant Full Disk Access in macOS Privacy & Security if needed.",
+						modTimeUnix: rootMeta.modTimeUnix,
+					}
+				}
+				if errors.Is(readErr, os.ErrNotExist) {
+					return dirMeasureResult{
+						kind:        "directory",
+						status:      StatusNotScanned,
+						detail:      "Directory does not exist.",
+						modTimeUnix: rootMeta.modTimeUnix,
+						missing:     true,
+					}
+				}
+				return dirMeasureResult{
+					kind:        "directory",
+					status:      StatusPartial,
+					detail:      fmt.Sprintf("Cannot read directory: %v", readErr),
+					modTimeUnix: rootMeta.modTimeUnix,
+				}
+			}
+			if !errors.Is(readErr, os.ErrNotExist) {
+				unreadable++
 			}
 		}
+		isRoot = false
 	}
 
 	if areaCtx.Err() != nil {
@@ -1038,10 +1078,18 @@ func measureDir(
 		return dirMeasureResult{kind: "directory", status: st, detail: detail, modTimeUnix: rootMeta.modTimeUnix}
 	}
 
+	var privPtr *int64
+	if anyPrivate {
+		privPtr = ptrInt64(totalPrivate)
+	} else if !sawRegularFile && usedBulk && totalBytes == 0 {
+		privPtr = ptrInt64(0)
+	}
+
 	if unreadable > 0 {
 		return dirMeasureResult{
 			kind:           "directory",
 			allocatedBytes: ptrInt64(totalBytes),
+			privateBytes:   privPtr,
 			status:         StatusPartial,
 			detail:         fmt.Sprintf("Skipped %d unreadable entries (permission denied); allocated bytes cover only readable entries.", unreadable),
 			modTimeUnix:    rootMeta.modTimeUnix,
@@ -1051,23 +1099,26 @@ func measureDir(
 	return dirMeasureResult{
 		kind:           "directory",
 		allocatedBytes: ptrInt64(totalBytes),
+		privateBytes:   privPtr,
 		status:         StatusComplete,
 		detail:         "Allocated blocks (512-byte stat blocks); APFS clones, hard links across rows, and snapshots can share storage. Do not sum rows.",
 		modTimeUnix:    rootMeta.modTimeUnix,
 	}
 }
 
-func findLargeFiles(
+func findLargeFilesWithWalker(
 	parentCtx, budgetCtx context.Context,
 	root string,
 	rootDev uint64,
 	opts Options,
+	walker fsWalker,
 	seenFiles map[devInode]string,
 	emittedFiles map[string]struct{},
 	emit func(Observation),
 ) {
 	found := 0
 	stack := []string{root}
+	bulkBuf := make([]byte, bulkReadBufSize)
 
 	for len(stack) > 0 && found < opts.MaxFiles {
 		if parentCtx.Err() != nil || budgetCtx.Err() != nil {
@@ -1077,30 +1128,29 @@ func findLargeFiles(
 		curDir := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 
-		entries, err := os.ReadDir(curDir)
+		entries, _, err := walker.readDir(budgetCtx, curDir, bulkBuf)
 		if err != nil {
 			continue
 		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].name < entries[j].name
+		})
 
 		var subDirs []string
 		for _, entry := range entries {
 			if found >= opts.MaxFiles || parentCtx.Err() != nil || budgetCtx.Err() != nil {
 				return
 			}
-			if entry.Type()&os.ModeSymlink != 0 {
+			if entry.entryErr != nil {
 				continue
 			}
 
-			entryPath := filepath.Join(curDir, entry.Name())
-			if len(opts.ExcludedPatterns) > 0 && matchesExcluded(entryPath, entry.Name(), opts.ExcludedPatterns) {
+			entryPath := filepath.Join(curDir, entry.name)
+			if len(opts.ExcludedPatterns) > 0 && matchesExcluded(entryPath, entry.name, opts.ExcludedPatterns) {
 				continue
 			}
-			info, err := os.Lstat(entryPath)
-			if err != nil {
-				continue
-			}
-			meta := extractFileStat(info)
-			if meta.kind == "symlink" || meta.dev != rootDev {
+			meta := entry.stat
+			if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
 				continue
 			}
 
@@ -1136,7 +1186,7 @@ func findLargeFiles(
 				))
 			} else {
 				seenFiles[key] = entryPath
-				emit(buildObservation(
+				obs := buildObservation(
 					entryPath,
 					"file",
 					StatusComplete,
@@ -1147,7 +1197,9 @@ func findLargeFiles(
 					"",
 					"Large file metadata snapshot; allocated bytes use 512-byte stat blocks.",
 					opts.HomeDir,
-				))
+				)
+				obs.PrivateBytes = privatePtr(meta)
+				emit(obs)
 			}
 		}
 
@@ -1218,10 +1270,18 @@ func obsFromDirResult(dirPath string, res dirMeasureResult, homeDir string) Obse
 		kind = "directory"
 	}
 	obs := buildObservation(dirPath, kind, res.status, res.allocatedBytes, nil, 0, res.modTimeUnix, "", res.detail, homeDir)
+	obs.PrivateBytes = res.privateBytes
 	if res.missing {
 		markMissingObservation(&obs)
 	}
 	return obs
+}
+
+func privatePtr(meta fileStat) *int64 {
+	if !meta.hasPrivateBytes {
+		return nil
+	}
+	return ptrInt64(meta.privateBytes)
 }
 
 func markMissingObservation(obs *Observation) {

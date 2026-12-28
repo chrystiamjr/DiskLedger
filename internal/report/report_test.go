@@ -132,6 +132,7 @@ func TestBuildDocument_DeterministicOrderAndNoRawID(t *testing.T) {
 				Risk:           classify.RiskLow,
 				ActionMode:     policy.ModeQuarantine,
 				AllocatedBytes: int64Ptr(200),
+				PrivateBytes:   int64Ptr(120),
 				LogicalBytes:   int64Ptr(180),
 				GuidedCommand:  "rm -rf /Users/alice/Library/Caches",
 				Detail:         "checked /Users/alice/Library/Caches",
@@ -279,8 +280,12 @@ func TestBuildDocument_DeterministicOrderAndNoRawID(t *testing.T) {
 
 	// Mutating input pointers must not affect built document.
 	*req.Overview[0].AllocatedBytes = 999999
+	*req.Overview[0].PrivateBytes = 888888
 	if *doc.Overview[2].AllocatedBytes != 200 {
 		t.Fatalf("Document shared AllocatedBytes pointer with input request")
+	}
+	if doc.Overview[2].PrivateBytes == nil || *doc.Overview[2].PrivateBytes != 120 {
+		t.Fatalf("Document PrivateBytes = %v, want 120 (isolated from input)", doc.Overview[2].PrivateBytes)
 	}
 
 	jsonBytes, err := Render(doc, FormatJSON)

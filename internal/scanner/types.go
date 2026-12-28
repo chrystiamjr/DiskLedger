@@ -48,6 +48,7 @@ type Observation struct {
 	Detail         string            `json:"detail"`
 	AllocatedBytes *int64            `json:"allocatedBytes"`
 	LogicalBytes   *int64            `json:"logicalBytes"`
+	PrivateBytes   *int64            `json:"privateBytes,omitempty"`
 	HardLinks      int               `json:"hardLinks"`
 	App            string            `json:"app"`
 	ModTimeUnix    int64             `json:"modTimeUnix"`

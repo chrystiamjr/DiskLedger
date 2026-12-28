@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   formatBinaryBytes,
+  hasSharedApfsBlocks,
+  sharedApfsBytes,
   shortenHomePath,
   inferHomeDirFromObservation,
   upsertAndSortObservations,
@@ -438,5 +440,25 @@ describe("formatSnapshotDate", () => {
     expect(formatSnapshotDate(unix)).toBe(expectedPt);
     expect(formatSnapshotDate(unix, "en-US")).toContain("2026");
     expect(formatSnapshotDate(unix, "pt-BR")).toContain("2026");
+  });
+});
+
+describe("APFS shared block helpers", () => {
+  it("detects when privateBytes is strictly smaller than allocatedBytes", () => {
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: 0 })).toBe(true);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: 512 })).toBe(true);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: 1024 })).toBe(false);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: null })).toBe(false);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: undefined })).toBe(false);
+    expect(hasSharedApfsBlocks({ allocatedBytes: null, privateBytes: 0 })).toBe(false);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 0, privateBytes: 0 })).toBe(false);
+    expect(hasSharedApfsBlocks({ allocatedBytes: 1024, privateBytes: -1 })).toBe(false);
+  });
+
+  it("computes shared APFS bytes safely", () => {
+    expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: 0 })).toBe(1024);
+    expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: 256 })).toBe(768);
+    expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: 1024 })).toBe(0);
+    expect(sharedApfsBytes({ allocatedBytes: 1024, privateBytes: null })).toBe(0);
   });
 });
