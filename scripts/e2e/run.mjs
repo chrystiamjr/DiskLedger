@@ -38,10 +38,13 @@ function findChromeBinary() {
 
 function buildShimScript(fixture, mode) {
   const safeFixture = JSON.stringify(fixture).replace(/</g, "\\u003c");
+  const safeMode = JSON.stringify(mode);
   return `<script>
 (function () {
   const fixture = ${safeFixture};
+  const mode = ${safeMode};
   const listeners = new Map();
+  const copiedCommands = [];
   function emit(name, payload) {
     const fns = listeners.get(name) || [];
     for (const fn of fns) fn(payload);
@@ -58,10 +61,13 @@ function buildShimScript(fixture, mode) {
     EventsOff(name) {
       listeners.delete(name);
     },
-    ClipboardSetText: async () => true
+    ClipboardSetText: async (text) => {
+      copiedCommands.push(String(text));
+      return true;
+    }
   };
   const settings = {
-    language: "auto",
+    language: mode === "ai-verify" || mode === "ai-hf" || mode === "ai-ollama" ? "pt-BR" : "auto",
     presets: { docker: true, simulators: true, aiModels: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],
@@ -77,6 +83,10 @@ function buildShimScript(fixture, mode) {
     dumpMinAgeDays: 0,
     appDetection: true
   };
+  const scanObservations =
+    mode === "ai-verify" || mode === "ai-hf" || mode === "ai-ollama"
+      ? fixture.aiObservations || []
+      : fixture.observations || [];
   window.go = {
     bridge: {
       App: {
@@ -88,12 +98,18 @@ function buildShimScript(fixture, mode) {
         ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
         StartFullScan: async () => {
           setTimeout(() => {
-            for (const obs of fixture.observations || []) emit("scan:observation", obs);
+            for (const obs of scanObservations) emit("scan:observation", obs);
             emit("scan:progress", { completed: 1, total: 1, currentPath: "", elapsedMs: 120, phase: "done", percent: 100 });
-            emit("scan:done", { scanId: "e2e-1", mode: "full", count: (fixture.observations || []).length, cancelled: false, elapsedMs: 120 });
-          }, 50);
+            emit("scan:done", { scanId: "e2e-1", mode: "full", count: scanObservations.length, cancelled: false, elapsedMs: 120 });
+          }, 40);
         },
-        InspectRoot: async () => {},
+        InspectRoot: async (root) => {
+          const drillObs = root === fixture.hfDrillPath ? fixture.hfDrillObservations || [] : [];
+          setTimeout(() => {
+            for (const obs of drillObs) emit("scan:observation", obs);
+            emit("scan:done", { scanId: "e2e-drill", mode: "inspect", root, count: drillObs.length, cancelled: false, elapsedMs: 25 });
+          }, 30);
+        },
         RetryArea: async () => {},
         ScanDumps: async () => {},
         CancelScan: async () => {},
@@ -106,16 +122,147 @@ function buildShimScript(fixture, mode) {
       }
     }
   };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function runAiVerification() {
+    const errors = [];
+    const checks = {};
+    const assert = (name, cond, detail) => {
+      checks[name] = Boolean(cond);
+      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
+    };
+    try {
+      await sleep(120);
+      // 1. Settings tab: aiModels preset checkbox checked by default.
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const settingsTab = tabs.find((el) => (el.textContent || "").includes("Configurações"));
+      assert("settings_tab_found", Boolean(settingsTab));
+      if (settingsTab) {
+        settingsTab.click();
+        await sleep(120);
+      }
+      const aiLabel = Array.from(document.querySelectorAll(".settings-form label.row-item")).find((el) =>
+        (el.textContent || "").includes("Modelos e caches de IA")
+      );
+      const aiCheckbox = aiLabel?.querySelector('input[type="checkbox"]');
+      assert("settings_ai_preset_checked", Boolean(aiCheckbox && aiCheckbox.checked));
+
+      // 2. Overview tab + Start Scan -> AI rows strictly Guided, zero quarantine checkboxes.
+      const overviewTab = tabs.find((el) => (el.textContent || "").includes("Visão Geral"));
+      if (overviewTab) overviewTab.click();
+      await sleep(120);
+      const startBtn = document.querySelector(".ring-center-btn");
+      assert("start_scan_button_found", Boolean(startBtn));
+      if (startBtn) startBtn.click();
+      await sleep(260);
+
+      const rows = Array.from(document.querySelectorAll(".row"));
+      assert("overview_ai_rows_rendered", rows.length >= 5, "rows=" + rows.length);
+      const allNoCheckbox = rows.every((r) => !r.querySelector('input[type="checkbox"]'));
+      assert("overview_ai_all_no_quarantine_checkbox", allNoCheckbox);
+
+      // 3. Select Hugging Face Hub -> guided mode + danger warning + copy both hf commands + drill-down blocked.
+      const hfRow = rows.find((r) => (r.textContent || "").includes("huggingface"));
+      assert("hf_row_found", Boolean(hfRow));
+      if (hfRow) {
+        hfRow.click();
+        await sleep(120);
+        const inspText = document.querySelector(".inspector")?.textContent || "";
+        const hasDangerCallout = Boolean(document.querySelector(".inspector .callout.danger"));
+        assert(
+          "hf_danger_callout_and_guided_mode",
+          hasDangerCallout &&
+            inspText.includes("Guiado") &&
+            inspText.includes("Hugging Face Hub") &&
+            inspText.includes("blobs")
+        );
+        const hfCopyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        assert("hf_copy_buttons_count", hfCopyBtns.length === 2, "count=" + hfCopyBtns.length);
+        for (const btn of hfCopyBtns) btn.click();
+        await sleep(80);
+        assert("hf_copied_ls_and_dry_run", copiedCommands.includes("hf cache ls") && copiedCommands.includes("hf cache rm --dry-run"), JSON.stringify(copiedCommands));
+
+        // Drill-down inside HF Hub -> nested model must also have zero quarantine checkboxes and guided mode.
+        const openBtn = hfRow.querySelector("button");
+        assert("hf_open_drill_button_found", Boolean(openBtn));
+        if (openBtn) {
+          openBtn.click();
+          await sleep(180);
+          const drillRows = Array.from(document.querySelectorAll(".row"));
+          assert("hf_drill_rows_rendered", drillRows.length >= 1, "drillRows=" + drillRows.length);
+          drillRows[0]?.click();
+          await sleep(100);
+          const drillInspText = document.querySelector(".inspector")?.textContent || "";
+          const drillNoCheckbox = drillRows.every((r) => !r.querySelector('input[type="checkbox"]'));
+          assert(
+            "hf_drill_no_partial_quarantine",
+            drillNoCheckbox &&
+              drillInspText.includes("Guiado") &&
+              !drillInspText.includes("Mover para Quarentena")
+          );
+        }
+      }
+
+      // 4. Back to Overview -> select Ollama override -> launchctl setenv warn + copyable commands.
+      const overviewCrumb = Array.from(document.querySelectorAll(".crumb-link")).find((el) =>
+        (el.textContent || "").includes("Visão Geral")
+      );
+      if (overviewCrumb) {
+        overviewCrumb.click();
+        await sleep(150);
+      }
+      const rowsAfterBack = Array.from(document.querySelectorAll(".row"));
+      const ollamaRow = rowsAfterBack.find((r) => (r.textContent || "").includes("ollama-gui-override"));
+      assert("ollama_override_row_found", Boolean(ollamaRow));
+      if (ollamaRow) {
+        ollamaRow.click();
+        await sleep(120);
+        const inspText = document.querySelector(".inspector")?.textContent || "";
+        const hasWarnCallout = Boolean(document.querySelector(".inspector .callout.warn"));
+        assert("ollama_launchctl_warn_visible", hasWarnCallout && inspText.includes("launchctl setenv OLLAMA_MODELS"));
+        const ollamaCopyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        assert("ollama_copy_buttons_count", ollamaCopyBtns.length === 3, "count=" + ollamaCopyBtns.length);
+        for (const btn of ollamaCopyBtns) btn.click();
+        await sleep(80);
+        assert(
+          "ollama_copied_commands",
+          copiedCommands.includes("ollama list") &&
+            copiedCommands.includes("ollama rm <model>") &&
+            copiedCommands.includes("launchctl getenv OLLAMA_MODELS"),
+          JSON.stringify(copiedCommands)
+        );
+      }
+    } catch (err) {
+      errors.push(String(err));
+    }
+    await fetch("/__e2e_result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
+    });
+  }
+
   window.addEventListener("load", () => {
     document.documentElement.setAttribute("data-theme", "dark");
+    if (mode === "ai-verify") {
+      runAiVerification();
+      return;
+    }
     setTimeout(() => {
       const startBtn = document.querySelector(".ring-center-btn");
       if (startBtn) startBtn.click();
       setTimeout(() => {
-        if (${JSON.stringify(mode)} === "critical") {
+        if (mode === "critical") {
           const rows = Array.from(document.querySelectorAll(".row"));
           const dockerRow = rows.find((r) => (r.textContent || "").includes("Docker"));
           if (dockerRow) dockerRow.click();
+        } else if (mode === "ai-hf") {
+          const rows = Array.from(document.querySelectorAll(".row"));
+          const hfRow = rows.find((r) => (r.textContent || "").includes("huggingface"));
+          if (hfRow) hfRow.click();
+        } else if (mode === "ai-ollama") {
+          const rows = Array.from(document.querySelectorAll(".row"));
+          const ollamaRow = rows.find((r) => (r.textContent || "").includes("ollama-gui-override"));
+          if (ollamaRow) ollamaRow.click();
         } else {
           const legendBtn = document.querySelector(".legend-btn");
           if (legendBtn) legendBtn.click();
@@ -129,8 +276,25 @@ function buildShimScript(fixture, mode) {
 
 function startFixtureServer(distDir, scenarioFixtures) {
   return new Promise((resolveServer) => {
+    let latestVerifyResult = null;
     const server = http.createServer((req, res) => {
       const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (req.method === "POST" && url.pathname === "/__e2e_result") {
+        let body = "";
+        req.on("data", (chunk) => {
+          body += chunk.toString();
+        });
+        req.on("end", () => {
+          try {
+            latestVerifyResult = JSON.parse(body);
+          } catch (err) {
+            latestVerifyResult = { ok: false, errors: [String(err)] };
+          }
+          res.writeHead(200, { "Content-Type": MIME[".json"] });
+          res.end('{"received":true}');
+        });
+        return;
+      }
       if (url.pathname === "/" || url.pathname === "/index.html") {
         const scenario = url.searchParams.get("scenario") || "happy-path";
         const mode = url.searchParams.get("mode") || "overview";
@@ -154,7 +318,11 @@ function startFixtureServer(distDir, scenarioFixtures) {
     });
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      resolveServer({ server, port: addr.port });
+      resolveServer({
+        server,
+        port: addr.port,
+        getVerifyResult: () => latestVerifyResult
+      });
     });
   });
 }
@@ -303,9 +471,12 @@ async function main() {
     scenarioFixtures[s.id] = JSON.parse(readFileSync(obsPath, "utf8"));
   }
 
-  const { server, port } = await startFixtureServer(distDir, scenarioFixtures);
+  const { server, port, getVerifyResult } = await startFixtureServer(distDir, scenarioFixtures);
   const tmpProfile = join(outDir, ".chrome-profile");
+  const aiEvidenceDir = join(outDir, "ai-radar-evidence");
   mkdirSync(tmpProfile, { recursive: true });
+  mkdirSync(aiEvidenceDir, { recursive: true });
+  let aiVerifyResult = null;
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -322,6 +493,35 @@ async function main() {
         join(tmpProfile, `${s.id}-critical`)
       );
     }
+
+    // Automated interactive UI verification for ENV-52 AI/LLM radar (zero Ollama install needed).
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-verify`,
+      join(aiEvidenceDir, "ui-ai-verify-final.png"),
+      join(tmpProfile, "ai-verify")
+    );
+    aiVerifyResult = getVerifyResult();
+    writeFileSync(
+      join(aiEvidenceDir, "ai-verify-result.json"),
+      JSON.stringify(aiVerifyResult, null, 2) + "\n"
+    );
+    if (!aiVerifyResult?.ok) {
+      throw new Error(`AI/LLM radar UI verification failed: ${JSON.stringify(aiVerifyResult)}`);
+    }
+
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-hf`,
+      join(aiEvidenceDir, "ui-ai-hf.png"),
+      join(tmpProfile, "ai-hf")
+    );
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-ollama`,
+      join(aiEvidenceDir, "ui-ai-ollama.png"),
+      join(tmpProfile, "ai-ollama")
+    );
   } finally {
     server.close();
     rmSync(tmpProfile, { recursive: true, force: true });
@@ -354,7 +554,19 @@ async function main() {
 
   const files = walkRelativeFiles(evidenceDir);
   const verdict = acceptanceStatus(report, headSha, ciRun, files, resolved);
-  console.log(JSON.stringify({ evidenceDir, verdict, filesCount: files.length }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        evidenceDir,
+        verdict,
+        filesCount: files.length,
+        aiRadarUiChecks: aiVerifyResult?.checks ?? null,
+        aiRadarCopiedCommands: aiVerifyResult?.copiedCommands ?? []
+      },
+      null,
+      2
+    )
+  );
   if (verdict !== "passed" && !(dirty && opts.allowDirty)) {
     throw new Error(`Acceptance contract verdict is "${verdict}", expected "passed".`);
   }
