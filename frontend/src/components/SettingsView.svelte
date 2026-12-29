@@ -160,6 +160,22 @@
 
         <label class="row-item">
           <div>
+            <div class="item-label">{t("settings.presetPackageStores")}</div>
+            <div class="item-desc">{t("settings.presetPackageStoresDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.packageStores} />
+        </label>
+
+        <label class="row-item">
+          <div>
+            <div class="item-label">{t("settings.presetAgentWorktrees")}</div>
+            <div class="item-desc">{t("settings.presetAgentWorktreesDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.agentWorktrees} />
+        </label>
+
+        <label class="row-item">
+          <div>
             <div class="item-label">{t("settings.presetApps")}</div>
             <div class="item-desc mono">{t("settings.presetAppsDesc")}</div>
           </div>

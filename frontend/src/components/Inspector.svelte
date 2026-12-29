@@ -171,7 +171,11 @@
     {/if}
 
     {#if runtimeNotice}
-      <div class="callout" class:warn={runtimeNotice.severity === "warn"}>
+      <div
+        class="callout"
+        class:danger={runtimeNotice.severity === "danger"}
+        class:warn={runtimeNotice.severity === "warn"}
+      >
         <div><strong>{runtimeNotice.title}</strong></div>
         <div class="callout-detail">{runtimeNotice.reason}</div>
         <div class="callout-detail">

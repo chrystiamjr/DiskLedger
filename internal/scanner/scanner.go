@@ -92,6 +92,38 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 			candidates = append(candidates, aiRoot.Path)
 		}
 	}
+
+	normalizedCustomRoots := make([]string, 0, len(s.CustomRoots))
+	for _, custom := range s.CustomRoots {
+		custom = strings.TrimSpace(custom)
+		if custom == "" {
+			continue
+		}
+		if cleanHome != "" {
+			if custom == "~" {
+				custom = cleanHome
+			} else if strings.HasPrefix(custom, "~/") {
+				custom = filepath.Join(cleanHome, custom[2:])
+			}
+			custom = strings.ReplaceAll(custom, "$HOME", cleanHome)
+		}
+		normalizedCustomRoots = append(normalizedCustomRoots, filepath.Clean(custom))
+	}
+
+	workspaceSearchRoots := make([]string, 0, 1+len(normalizedCustomRoots))
+	if cleanHome != "" {
+		workspaceSearchRoots = append(workspaceSearchRoots, filepath.Join(cleanHome, "Workspace"))
+	}
+	workspaceSearchRoots = append(workspaceSearchRoots, normalizedCustomRoots...)
+
+	if s.Presets.PackageStores {
+		pkgEnv := classify.ResolveProcessPackageStoreEnv(cleanHome)
+		candidates = append(candidates, classify.ResolvePackageStoreRoots(cleanHome, pkgEnv)...)
+		candidates = append(candidates, classify.DiscoverCargoTargets(workspaceSearchRoots, 3, 40)...)
+	}
+	if s.Presets.AgentWorktrees {
+		candidates = append(candidates, classify.DiscoverAgentWorktrees(cleanHome, workspaceSearchRoots, 3, 40)...)
+	}
 	if s.Presets.BuildCaches && cleanHome != "" {
 		candidates = append(candidates,
 			filepath.Join(cleanHome, ".gradle/caches"),
@@ -119,21 +151,7 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 	if s.Presets.Applications {
 		candidates = append(candidates, "/Applications")
 	}
-	for _, custom := range s.CustomRoots {
-		custom = strings.TrimSpace(custom)
-		if custom == "" {
-			continue
-		}
-		if cleanHome != "" {
-			if custom == "~" {
-				custom = cleanHome
-			} else if strings.HasPrefix(custom, "~/") {
-				custom = filepath.Join(cleanHome, custom[2:])
-			}
-			custom = strings.ReplaceAll(custom, "$HOME", cleanHome)
-		}
-		candidates = append(candidates, filepath.Clean(custom))
-	}
+	candidates = append(candidates, normalizedCustomRoots...)
 
 	seen := make(map[string]struct{}, len(candidates))
 	roots := make([]string, 0, len(candidates))
@@ -162,8 +180,9 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 	}
 
 	if len(roots) == 0 && cleanHome != "" && len(s.CustomRoots) == 0 &&
-		(s.Presets.Docker || s.Presets.Simulators || s.Presets.AIModels || s.Presets.Applications ||
-			s.Presets.BuildCaches || s.Presets.UserCaches || s.Presets.PersonalFolders) {
+		(s.Presets.Docker || s.Presets.Simulators || s.Presets.AIModels || s.Presets.PackageStores ||
+			s.Presets.AgentWorktrees || s.Presets.Applications || s.Presets.BuildCaches ||
+			s.Presets.UserCaches || s.Presets.PersonalFolders) {
 		return []string{cleanHome}
 	}
 	return roots
@@ -214,7 +233,6 @@ func Overview(
 	)
 
 	emit := func(obs Observation) {
-		obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
 		cbMu.Lock()
 		completed++
 		done := completed
@@ -261,6 +279,7 @@ func Overview(
 					cancelArea()
 				}
 				obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
+				obs = applyWorktreeStatus(budgetCtx, obs, opts.WorktreeStatusFn)
 				results[job.index] = obs
 				emit(obs)
 			}
@@ -444,6 +463,7 @@ func inspectRootWithWalker(
 	)
 	emit := func(obs Observation) {
 		obs = applyAIEnvOverride(obs, opts.HomeDir, opts.AIEnv)
+		obs = applyWorktreeStatus(budgetCtx, obs, opts.WorktreeStatusFn)
 		cbMu.Lock()
 		results = append(results, obs)
 		completed++
@@ -1303,6 +1323,46 @@ func buildObservation(
 		ModTimeUnix:    modTimeUnix,
 		CanDrill:       canDrill,
 	}
+}
+
+func applyWorktreeStatus(
+	ctx context.Context,
+	obs Observation,
+	statusFn classify.WorktreeStatusFunc,
+) Observation {
+	if obs.Kind != "directory" ||
+		obs.Status == StatusPermissionDenied ||
+		obs.Status == StatusSkippedSymlink ||
+		obs.Status == StatusSkippedMount {
+		return obs
+	}
+	if !classify.IsGitWorktreeDir(obs.Path) {
+		return obs
+	}
+	if statusFn == nil {
+		statusFn = classify.DefaultCheckWorktreeStatus
+	}
+	state := statusFn(ctx, obs.Path)
+	match := classify.WorktreeGuidedMatch(obs.Path, state)
+	dec := policy.EvaluateWorktree(obs.Path, state)
+
+	obs.Category = match.Category
+	obs.Risk = match.Risk
+	obs.ActionMode = dec.Mode
+	obs.Eligible = false
+	obs.Hint = match.Hint
+	obs.HintKey = match.HintKey
+	obs.GuidedCommand = dec.GuidedCommand
+	obs.GuidedCommands = dec.GuidedCommands
+	switch state {
+	case classify.WorktreeDirty:
+		obs.Detail = "Dirty git worktree: uncommitted changes detected by git status --porcelain; removal is blocked."
+	case classify.WorktreeClean:
+		obs.Detail = "Clean git worktree verified via git status --porcelain; remove only via copy-only git worktree remove."
+	default:
+		obs.Detail = "Git worktree cleanliness could not be verified; fail-closed read-only mode active."
+	}
+	return obs
 }
 
 func applyAIEnvOverride(obs Observation, homeDir string, aiEnv *classify.AIEnvConfig) Observation {

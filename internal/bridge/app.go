@@ -78,6 +78,7 @@ type Options struct {
 	SaveFileFn        func(title, defaultFilename, ext string) (string, error)
 	ListSnapshotsFn   func(ctx context.Context) snapshots.Report
 	LaunchctlLookupFn classify.LaunchctlLookupFunc
+	WorktreeStatusFn  classify.WorktreeStatusFunc
 }
 
 // App exposes DiskLedger's scanning, settings, quarantine, and system inspection operations
@@ -106,6 +107,7 @@ type App struct {
 	saveFileFn        func(title, defaultFilename, ext string) (string, error)
 	listSnapshotsFn   func(ctx context.Context) snapshots.Report
 	launchctlLookupFn classify.LaunchctlLookupFunc
+	worktreeStatusFn  classify.WorktreeStatusFunc
 }
 
 // NewApp constructs an App using standard macOS/XDG home, config, and state directories.
@@ -197,6 +199,7 @@ func NewAppWithOptions(opts Options) *App {
 		saveFileFn:        opts.SaveFileFn,
 		listSnapshotsFn:   opts.ListSnapshotsFn,
 		launchctlLookupFn: opts.LaunchctlLookupFn,
+		worktreeStatusFn:  opts.WorktreeStatusFn,
 	}
 }
 
@@ -288,6 +291,7 @@ func (a *App) StartFullScan() error {
 		HomeDir:          a.homeDir,
 		ExcludedPatterns: settings.ExcludedPatterns,
 		AIEnv:            &aiEnv,
+		WorktreeStatusFn: a.worktreeStatusFn,
 	}
 
 	includeDumps := settings.Presets.HprofDumps
@@ -562,6 +566,7 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		HomeDir:          a.homeDir,
 		ExcludedPatterns: settings.ExcludedPatterns,
 		AIEnv:            &aiEnv,
+		WorktreeStatusFn: a.worktreeStatusFn,
 	}
 
 	return a.beginScan("inspect", cleanRoot, func(
@@ -594,11 +599,12 @@ func (a *App) RetryArea(path string, budgetSeconds int) error {
 
 	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
 	opts := scanner.Options{
-		Workers: 1,
-		Timeout: budget,
-		Budget:  budget,
-		HomeDir: a.homeDir,
-		AIEnv:   &aiEnv,
+		Workers:          1,
+		Timeout:          budget,
+		Budget:           budget,
+		HomeDir:          a.homeDir,
+		AIEnv:            &aiEnv,
+		WorktreeStatusFn: a.worktreeStatusFn,
 	}
 
 	return a.beginScan("retry", cleanPath, func(

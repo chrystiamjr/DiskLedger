@@ -398,6 +398,32 @@ export function filterByMinDisplayMiB(
   return { visible, hiddenCount };
 }
 
+export function filterByMinAgeDays(
+  measured: Observation[],
+  minAgeDays: number,
+  nowMs: number = Date.now()
+): { visible: Observation[]; hiddenCount: number } {
+  if (!Number.isFinite(minAgeDays) || minAgeDays <= 0) {
+    return { visible: measured, hiddenCount: 0 };
+  }
+  const thresholdMs = minAgeDays * 24 * 60 * 60 * 1000;
+  const visible: Observation[] = [];
+  let hiddenCount = 0;
+  for (const item of measured) {
+    if (!Number.isFinite(item.modTimeUnix) || item.modTimeUnix <= 0) {
+      hiddenCount++;
+      continue;
+    }
+    const ageMs = nowMs - item.modTimeUnix * 1000;
+    if (ageMs < thresholdMs) {
+      hiddenCount++;
+    } else {
+      visible.push(item);
+    }
+  }
+  return { visible, hiddenCount };
+}
+
 export interface CriticalWarning {
   title: string;
   reason: string;
@@ -523,7 +549,7 @@ export function getCriticalWarning(
 }
 
 export interface RuntimeNotice {
-  severity: "info" | "warn";
+  severity: "info" | "warn" | "danger";
   title: string;
   reason: string;
   safeAlternative: string;
@@ -544,6 +570,60 @@ export function getRuntimeNotice(
       title: translate(locale, "warn.orbstack_mount.title"),
       reason: translate(locale, "warn.orbstack_mount.reason"),
       safeAlternative: translate(locale, "warn.orbstack_mount.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.pkg_bun" || lowerPath.includes("/.bun/install/cache")) {
+    return {
+      severity: "danger",
+      title: translate(locale, "warn.bun_cache.title"),
+      reason: translate(locale, "warn.bun_cache.reason"),
+      safeAlternative: translate(locale, "warn.bun_cache.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.worktree_dirty") {
+    return {
+      severity: "danger",
+      title: translate(locale, "warn.worktree_dirty.title"),
+      reason: translate(locale, "warn.worktree_dirty.reason"),
+      safeAlternative: translate(locale, "warn.worktree_dirty.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.worktree_unknown") {
+    return {
+      severity: "warn",
+      title: translate(locale, "warn.worktree_unknown.title"),
+      reason: translate(locale, "warn.worktree_unknown.reason"),
+      safeAlternative: translate(locale, "warn.worktree_unknown.safe")
+    };
+  }
+
+  if (obs.hintKey === "hint.worktree_clean") {
+    return {
+      severity: "info",
+      title: translate(locale, "warn.worktree_clean.title"),
+      reason: translate(locale, "warn.worktree_clean.reason"),
+      safeAlternative: translate(locale, "warn.worktree_clean.safe")
+    };
+  }
+
+  if (
+    obs.hintKey === "hint.pkg_uv" ||
+    obs.hintKey === "hint.pkg_pnpm" ||
+    obs.hintKey === "hint.pkg_cargo" ||
+    obs.hintKey === "hint.pkg_cargo_target" ||
+    obs.hintKey === "hint.pkg_go_cache" ||
+    obs.hintKey === "hint.pkg_go_modcache" ||
+    obs.hintKey === "hint.pkg_playwright" ||
+    obs.hintKey === "hint.pkg_homebrew"
+  ) {
+    return {
+      severity: "info",
+      title: translate(locale, "warn.pkg_store.title"),
+      reason: translate(locale, "warn.pkg_store.reason"),
+      safeAlternative: translate(locale, "warn.pkg_store.safe")
     };
   }
 

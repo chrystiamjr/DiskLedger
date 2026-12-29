@@ -96,6 +96,8 @@ export interface PresetToggles {
   docker: boolean;
   simulators: boolean;
   aiModels: boolean;
+  packageStores: boolean;
+  agentWorktrees: boolean;
   applications: boolean;
   buildCaches: boolean;
   userCaches: boolean;

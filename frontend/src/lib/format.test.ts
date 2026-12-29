@@ -16,6 +16,7 @@ import {
   toggleNonOverlappingPath,
   pruneOverlappingPaths,
   breadcrumbLabel,
+  filterByMinAgeDays,
   filterByMinDisplayMiB,
   formatCategoryLabel,
   formatRiskLabel,
@@ -661,5 +662,75 @@ describe("Container runtimes (Docker, OrbStack, Colima/Lima) and Xcode notices",
     ).toBe(true);
     expect(isMeaningfullySparse({ allocatedBytes: null, logicalBytes: 1024 }, "en-US")).toBe(false);
     expect(isMeaningfullySparse({ allocatedBytes: 2048, logicalBytes: 1024 }, "en-US")).toBe(false);
+  });
+});
+
+describe("Modern package stores, coding-agent worktrees, and age filter", () => {
+  it("filters observations by minimum modification age in days", () => {
+    const nowMs = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const daySec = 24 * 60 * 60;
+    const nowSec = Math.floor(nowMs / 1000);
+
+    const recent = makeObs({ path: "/Users/alice/.bun/install/cache", modTimeUnix: nowSec - 2 * daySec });
+    const old35d = makeObs({ path: "/Users/alice/Library/Caches/uv", modTimeUnix: nowSec - 35 * daySec });
+    const old120d = makeObs({ path: "/Users/alice/.codex/worktrees/w1/repo", modTimeUnix: nowSec - 120 * daySec });
+    const unknownAge = makeObs({ path: "/Users/alice/Library/pnpm/store", modTimeUnix: 0 });
+
+    const items = [recent, old35d, old120d, unknownAge];
+    expect(filterByMinAgeDays(items, 0, nowMs)).toEqual({ visible: items, hiddenCount: 0 });
+    expect(filterByMinAgeDays(items, -5, nowMs)).toEqual({ visible: items, hiddenCount: 0 });
+
+    const res30 = filterByMinAgeDays(items, 30, nowMs);
+    expect(res30.visible.map((i) => i.path)).toEqual([old35d.path, old120d.path]);
+    expect(res30.hiddenCount).toBe(2);
+
+    const res90 = filterByMinAgeDays(items, 90, nowMs);
+    expect(res90.visible.map((i) => i.path)).toEqual([old120d.path]);
+    expect(res90.hiddenCount).toBe(3);
+  });
+
+  it("returns Bun danger warning, worktree notices, and package store notices", () => {
+    const bunNoticePt = getRuntimeNotice(
+      { category: "cache_location", kind: "directory", hintKey: "hint.pkg_bun", path: "/Users/alice/.bun/install/cache" },
+      "pt-BR"
+    );
+    expect(bunNoticePt?.severity).toBe("danger");
+    expect(bunNoticePt?.reason).toContain("<cache>/links/");
+    expect(bunNoticePt?.safeAlternative).toContain("bun pm cache prune --dry-run");
+
+    const dirtyWt = getRuntimeNotice(
+      { category: "development_artifacts", kind: "directory", hintKey: "hint.worktree_dirty", path: "/Users/alice/.claude/worktrees/wt" },
+      "en-US"
+    );
+    expect(dirtyWt?.severity).toBe("danger");
+    expect(dirtyWt?.reason).toContain("uncommitted");
+
+    const unknownWt = getRuntimeNotice(
+      { category: "development_artifacts", kind: "directory", hintKey: "hint.worktree_unknown", path: "/Users/alice/.codex/worktrees/w1/app" },
+      "pt-BR"
+    );
+    expect(unknownWt?.severity).toBe("warn");
+
+    const cleanWt = getRuntimeNotice(
+      { category: "development_artifacts", kind: "directory", hintKey: "hint.worktree_clean", path: "/Users/alice/.codex/worktrees/w1/app" },
+      "en-US"
+    );
+    expect(cleanWt?.severity).toBe("info");
+    expect(cleanWt?.safeAlternative).toContain("git worktree remove");
+
+    for (const hintKey of [
+      "hint.pkg_uv",
+      "hint.pkg_pnpm",
+      "hint.pkg_cargo",
+      "hint.pkg_cargo_target",
+      "hint.pkg_go_cache",
+      "hint.pkg_go_modcache",
+      "hint.pkg_playwright",
+      "hint.pkg_homebrew"
+    ]) {
+      const notice = getRuntimeNotice({ category: "cache_location", kind: "directory", hintKey, path: "/Users/alice/cache" }, "en-US");
+      expect(notice?.severity).toBe("info");
+      expect(notice?.safeAlternative).toContain("--dry-run");
+    }
   });
 });

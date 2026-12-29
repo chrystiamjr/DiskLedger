@@ -14,6 +14,8 @@ type PresetToggles struct {
 	Docker          bool `json:"docker"`
 	Simulators      bool `json:"simulators"`
 	AIModels        bool `json:"aiModels"`
+	PackageStores   bool `json:"packageStores"`
+	AgentWorktrees  bool `json:"agentWorktrees"`
 	Applications    bool `json:"applications"`
 	BuildCaches     bool `json:"buildCaches"`
 	UserCaches      bool `json:"userCaches"`
@@ -63,6 +65,8 @@ func DefaultSettings(homeDir string) Settings {
 			Docker:          true,
 			Simulators:      true,
 			AIModels:        true,
+			PackageStores:   true,
+			AgentWorktrees:  true,
 			Applications:    true,
 			BuildCaches:     true,
 			UserCaches:      true,
