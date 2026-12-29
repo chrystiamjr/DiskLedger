@@ -46,6 +46,7 @@ type fileStat struct {
 
 type dirMeasureResult struct {
 	allocatedBytes *int64
+	logicalBytes   *int64
 	privateBytes   *int64
 	status         Status
 	detail         string
@@ -81,13 +82,10 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 
 	candidates := make([]string, 0, 24+len(s.CustomRoots))
 	if s.Presets.Docker && cleanHome != "" {
-		candidates = append(candidates, filepath.Join(cleanHome, "Library/Containers/com.docker.docker"))
+		candidates = append(candidates, classify.ResolveContainerRoots(cleanHome)...)
 	}
 	if s.Presets.Simulators {
-		if cleanHome != "" {
-			candidates = append(candidates, filepath.Join(cleanHome, "Library/Developer/CoreSimulator"))
-		}
-		candidates = append(candidates, "/Library/Developer/CoreSimulator")
+		candidates = append(candidates, classify.ResolveXcodeRoots(cleanHome)...)
 	}
 	if s.Presets.AIModels {
 		for _, aiRoot := range classify.ResolveAIRoots(cleanHome, aiEnv) {
@@ -308,6 +306,14 @@ func inspectRootWithWalker(
 	budgetCtx, cancelBudget := context.WithTimeout(ctx, opts.Budget)
 	defer cancelBudget()
 
+	if classify.IsOrbStackMountPath(cleanRoot, opts.HomeDir) {
+		obs := buildOrbStackMountObservation(cleanRoot, opts.HomeDir)
+		if onObs != nil {
+			onObs(obs)
+		}
+		return []Observation{obs}, nil
+	}
+
 	rootMeta, err := walker.statPath(cleanRoot)
 	if err != nil {
 		if isPermissionErr(err) {
@@ -503,6 +509,8 @@ func inspectRootWithWalker(
 
 		meta := child.entry.stat
 		switch {
+		case classify.IsOrbStackMountPath(child.path, opts.HomeDir):
+			emit(buildOrbStackMountObservation(child.path, opts.HomeDir))
 		case meta.kind == "symlink":
 			emit(buildObservation(
 				child.path,
@@ -749,6 +757,7 @@ func scanDumpsWithWalker(
 				entryPath := filepath.Join(curDir, name)
 
 				if isOSExcludedPath(entryPath) ||
+					classify.IsOrbStackMountPath(entryPath, homeDir) ||
 					isExcludedPrefix(entryPath, excludedPrefixes) ||
 					matchesExcluded(entryPath, name, cfg.ExcludedPatterns) {
 					continue
@@ -834,6 +843,9 @@ func measureRoot(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDi
 }
 
 func measureRootWithWalker(parentCtx, budgetCtx, areaCtx context.Context, rootPath, homeDir string, walker fsWalker) Observation {
+	if classify.IsOrbStackMountPath(rootPath, homeDir) {
+		return buildOrbStackMountObservation(rootPath, homeDir)
+	}
 	if areaCtx.Err() != nil {
 		st, detail := statusDuringMeasure(parentCtx, budgetCtx, areaCtx)
 		return buildObservation(rootPath, "directory", st, nil, nil, 0, 0, "", detail, homeDir)
@@ -998,6 +1010,7 @@ func measureDirWithWalker(
 	seen := make(map[devInode]struct{}, 64)
 	seen[devInode{dev: rootMeta.dev, ino: rootMeta.ino}] = struct{}{}
 	totalBytes := rootMeta.allocatedBytes
+	totalLogical := int64(0)
 	totalPrivate := int64(0)
 	anyPrivate := rootMeta.hasPrivateBytes
 	if rootMeta.hasPrivateBytes {
@@ -1039,6 +1052,9 @@ func measureDirWithWalker(
 			if _, dup := seen[key]; !dup {
 				seen[key] = struct{}{}
 				totalBytes += meta.allocatedBytes
+				if meta.kind == "file" {
+					totalLogical += meta.logicalBytes
+				}
 				if meta.hasPrivateBytes {
 					totalPrivate += meta.privateBytes
 					anyPrivate = true
@@ -1108,6 +1124,7 @@ func measureDirWithWalker(
 		return dirMeasureResult{
 			kind:           "directory",
 			allocatedBytes: ptrInt64(totalBytes),
+			logicalBytes:   ptrInt64(totalLogical),
 			privateBytes:   privPtr,
 			status:         StatusPartial,
 			detail:         fmt.Sprintf("Skipped %d unreadable entries (permission denied); allocated bytes cover only readable entries.", unreadable),
@@ -1118,6 +1135,7 @@ func measureDirWithWalker(
 	return dirMeasureResult{
 		kind:           "directory",
 		allocatedBytes: ptrInt64(totalBytes),
+		logicalBytes:   ptrInt64(totalLogical),
 		privateBytes:   privPtr,
 		status:         StatusComplete,
 		detail:         "Allocated blocks (512-byte stat blocks); APFS clones, hard links across rows, and snapshots can share storage. Do not sum rows.",
@@ -1165,6 +1183,9 @@ func findLargeFilesWithWalker(
 			}
 
 			entryPath := filepath.Join(curDir, entry.name)
+			if classify.IsOrbStackMountPath(entryPath, opts.HomeDir) {
+				continue
+			}
 			if len(opts.ExcludedPatterns) > 0 && matchesExcluded(entryPath, entry.name, opts.ExcludedPatterns) {
 				continue
 			}
@@ -1313,12 +1334,30 @@ func applyAIEnvOverride(obs Observation, homeDir string, aiEnv *classify.AIEnvCo
 	return obs
 }
 
+func buildOrbStackMountObservation(path, homeDir string) Observation {
+	zero := int64(0)
+	obs := buildObservation(
+		path,
+		"mount",
+		StatusSkippedMount,
+		ptrInt64(zero),
+		ptrInt64(zero),
+		0,
+		0,
+		"",
+		"OrbStack live virtual filesystem mount (0 B local disk usage; not traversed). Actual disk consumption lives in OrbStack data.img.",
+		homeDir,
+	)
+	obs.PrivateBytes = ptrInt64(zero)
+	return obs
+}
+
 func obsFromDirResult(dirPath string, res dirMeasureResult, homeDir string) Observation {
 	kind := res.kind
 	if kind == "" {
 		kind = "directory"
 	}
-	obs := buildObservation(dirPath, kind, res.status, res.allocatedBytes, nil, 0, res.modTimeUnix, "", res.detail, homeDir)
+	obs := buildObservation(dirPath, kind, res.status, res.allocatedBytes, res.logicalBytes, 0, res.modTimeUnix, "", res.detail, homeDir)
 	obs.PrivateBytes = res.privateBytes
 	if res.missing {
 		markMissingObservation(&obs)

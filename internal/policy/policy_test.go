@@ -868,3 +868,171 @@ func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
 		}
 	})
 }
+
+func TestEvaluateContainerRuntimesAndXcodeGuardrails(t *testing.T) {
+	home := "/Users/dev"
+
+	guidedCases := []struct {
+		name         string
+		path         string
+		kind         string
+		wantPrimary  string
+		wantCommands []string
+	}{
+		{
+			name:         "docker raw image",
+			path:         home + "/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+			kind:         "file",
+			wantPrimary:  "docker system df",
+			wantCommands: []string{"docker system df", "docker builder prune", "docker system prune"},
+		},
+		{
+			name:         "orbstack data.img",
+			path:         home + "/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img",
+			kind:         "file",
+			wantPrimary:  "docker system df",
+			wantCommands: []string{"docker system df", "orb status", "docker builder prune", "docker system prune"},
+		},
+		{
+			name:         "orbstack group container dir",
+			path:         home + "/Library/Group Containers/group.dev.orbstack",
+			kind:         "directory",
+			wantPrimary:  "docker system df",
+			wantCommands: []string{"docker system df", "orb status", "docker builder prune", "docker system prune"},
+		},
+		{
+			name:         "colima diffdisk",
+			path:         home + "/.colima/_lima/default/diffdisk",
+			kind:         "file",
+			wantPrimary:  "colima status",
+			wantCommands: []string{"colima status", "docker system df", "docker system prune", "colima delete"},
+		},
+		{
+			name:         "lima diffdisk",
+			path:         home + "/.lima/ubuntu/diffdisk",
+			kind:         "file",
+			wantPrimary:  "limactl list",
+			wantCommands: []string{"limactl list", "limactl disk list"},
+		},
+		{
+			name:         "user CoreSimulator with simctl delete unavailable",
+			path:         home + "/Library/Developer/CoreSimulator",
+			kind:         "directory",
+			wantPrimary:  "xcrun simctl list devices unavailable",
+			wantCommands: []string{"xcrun simctl list devices unavailable", "xcrun simctl delete unavailable"},
+		},
+		{
+			name:         "system CoreSimulator runtimes",
+			path:         "/Library/Developer/CoreSimulator",
+			kind:         "directory",
+			wantPrimary:  "xcrun simctl runtime list",
+			wantCommands: []string{"xcrun simctl runtime list", "xcrun simctl runtime delete notUsed", "xcrun simctl delete unavailable"},
+		},
+		{
+			name:         "xcode DerivedData root is guided read-only",
+			path:         home + "/Library/Developer/Xcode/DerivedData",
+			kind:         "directory",
+			wantPrimary:  "du -sh ~/Library/Developer/Xcode/DerivedData/*",
+			wantCommands: []string{"du -sh ~/Library/Developer/Xcode/DerivedData/*", "rm -rf ~/Library/Developer/Xcode/DerivedData"},
+		},
+		{
+			name:         "xcode DerivedData nested project is guided read-only",
+			path:         home + "/Library/Developer/Xcode/DerivedData/SampleApp-xyz",
+			kind:         "directory",
+			wantPrimary:  "du -sh ~/Library/Developer/Xcode/DerivedData/*",
+			wantCommands: []string{"du -sh ~/Library/Developer/Xcode/DerivedData/*", "rm -rf ~/Library/Developer/Xcode/DerivedData"},
+		},
+	}
+
+	for _, tc := range guidedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := Evaluate(tc.path, tc.kind, home)
+			if dec.Eligible {
+				t.Fatalf("Evaluate(%q) Eligible = true, want false", tc.path)
+			}
+			if dec.Mode != ModeGuided {
+				t.Fatalf("Evaluate(%q) Mode = %q, want %q", tc.path, dec.Mode, ModeGuided)
+			}
+			if dec.GuidedCommand != tc.wantPrimary {
+				t.Fatalf("GuidedCommand = %q, want %q", dec.GuidedCommand, tc.wantPrimary)
+			}
+			if !reflect.DeepEqual(dec.GuidedCommands, tc.wantCommands) {
+				t.Fatalf("GuidedCommands = %v, want %v", dec.GuidedCommands, tc.wantCommands)
+			}
+			for _, cmd := range append([]string{dec.GuidedCommand}, dec.GuidedCommands...) {
+				if strings.Contains(strings.ToLower(cmd), "--privileged") {
+					t.Fatalf("policy emitted forbidden privileged command %q", cmd)
+				}
+			}
+		})
+	}
+
+	t.Run("orbstack ~/OrbStack virtual mount is strictly readonly", func(t *testing.T) {
+		for _, kind := range []string{"mount", "directory"} {
+			dec := Evaluate(home+"/OrbStack", kind, home)
+			if dec.Eligible || dec.Mode != ModeReadOnly {
+				t.Fatalf("Evaluate(~/OrbStack, %q) = %+v, want ModeReadOnly Eligible=false", kind, dec)
+			}
+			if dec.GuidedCommand != "" || len(dec.GuidedCommands) != 0 {
+				t.Fatalf("readonly decision leaked guided commands: %+v", dec)
+			}
+		}
+	})
+}
+
+func TestEvaluateForStageBlocksContainerVMDisksAndXcodeDerivedData(t *testing.T) {
+	home := t.TempDir()
+
+	orbDataImg := filepath.Join(home, "Library", "Group Containers", "HUAQ24HBR6.dev.orbstack", "data", "data.img")
+	orbMount := filepath.Join(home, "OrbStack")
+	colimaDiff := filepath.Join(home, ".colima", "_lima", "default", "diffdisk")
+	limaDiff := filepath.Join(home, ".lima", "ubuntu", "diffdisk")
+	derivedProj := filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData", "App-123")
+	parentWithDiff := filepath.Join(home, "vm-holder")
+	nestedDiff := filepath.Join(parentWithDiff, "sub", "diffdisk")
+	parentWithOrb := filepath.Join(home, "orb-holder")
+	nestedOrb := filepath.Join(parentWithOrb, "HUAQ24HBR6.dev.orbstack", "data", "data.img")
+	parentWithColima := filepath.Join(home, "colima-holder")
+	nestedColima := filepath.Join(parentWithColima, ".colima", "config.yaml")
+
+	for _, filePath := range []string{orbDataImg, colimaDiff, limaDiff, nestedDiff, nestedOrb, nestedColima} {
+		if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filePath, []byte("disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dirPath := range []string{orbMount, derivedProj} {
+		if err := os.MkdirAll(dirPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	guidedTargets := []string{
+		orbDataImg,
+		colimaDiff,
+		limaDiff,
+		derivedProj,
+		parentWithDiff,
+		parentWithOrb,
+		parentWithColima,
+	}
+	for _, target := range guidedTargets {
+		dec, err := EvaluateForStage(target, home)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(%q) err: %v", target, err)
+		}
+		if dec.Eligible || dec.Mode != ModeGuided {
+			t.Fatalf("EvaluateForStage(%q) = %+v, want Eligible=false Mode=guided", target, dec)
+		}
+	}
+
+	decMount, err := EvaluateForStage(orbMount, home)
+	if err != nil {
+		t.Fatalf("EvaluateForStage(~/OrbStack) err: %v", err)
+	}
+	if decMount.Eligible || decMount.Mode != ModeReadOnly {
+		t.Fatalf("EvaluateForStage(~/OrbStack) = %+v, want Eligible=false Mode=readonly", decMount)
+	}
+}

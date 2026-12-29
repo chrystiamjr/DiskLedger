@@ -54,8 +54,16 @@ func TestClassifyKnownPaths(t *testing.T) {
 			wantGuided:   "xcrun simctl runtime list",
 		},
 		{
-			name:         "developer tools xcode",
+			name:         "developer tools xcode derived data",
 			path:         "/Users/a/Library/Developer/Xcode/DerivedData",
+			wantCat:      DeveloperTools,
+			wantRisk:     RiskHigh,
+			wantPriority: 0,
+			wantGuided:   "du -sh ~/Library/Developer/Xcode/DerivedData/*",
+		},
+		{
+			name:         "developer tools xcode archives",
+			path:         "/Users/a/Library/Developer/Xcode/Archives",
 			wantCat:      DeveloperTools,
 			wantRisk:     RiskHigh,
 			wantPriority: 0,

@@ -67,7 +67,13 @@ function buildShimScript(fixture, mode) {
     }
   };
   const settings = {
-    language: mode === "ai-verify" || mode === "ai-hf" || mode === "ai-ollama" ? "pt-BR" : "auto",
+    language:
+      mode === "ai-verify" ||
+      mode === "ai-hf" ||
+      mode === "ai-ollama" ||
+      mode === "runtime-verify"
+        ? "pt-BR"
+        : "auto",
     presets: { docker: true, simulators: true, aiModels: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],
@@ -86,7 +92,9 @@ function buildShimScript(fixture, mode) {
   const scanObservations =
     mode === "ai-verify" || mode === "ai-hf" || mode === "ai-ollama"
       ? fixture.aiObservations || []
-      : fixture.observations || [];
+      : mode === "runtime-verify"
+        ? fixture.runtimeObservations || []
+        : fixture.observations || [];
   window.go = {
     bridge: {
       App: {
@@ -241,10 +249,125 @@ function buildShimScript(fixture, mode) {
     });
   }
 
+  async function runRuntimeVerification() {
+    const errors = [];
+    const checks = {};
+    const assert = (name, cond, detail) => {
+      checks[name] = Boolean(cond);
+      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
+    };
+    try {
+      await sleep(120);
+      const startBtn = document.querySelector(".ring-center-btn");
+      assert("runtime_start_btn_found", Boolean(startBtn));
+      if (startBtn) startBtn.click();
+      await sleep(260);
+
+      const rows = Array.from(document.querySelectorAll(".row"));
+      assert("runtime_rows_rendered", rows.length >= 5, "rows=" + rows.length);
+      assert(
+        "runtime_zero_quarantine_checkboxes",
+        rows.every((r) => !r.querySelector('input[type="checkbox"]'))
+      );
+
+      // 1. OrbStack sparse VM disk -> Limite lógico vs Blocos alocados + ~8 TB warning + copy-only commands.
+      const orbRow = rows.find((r) => (r.textContent || "").includes("HUAQ24HBR6.dev.orbstack"));
+      assert("orbstack_disk_row_found", Boolean(orbRow));
+      if (orbRow) {
+        orbRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        assert(
+          "orbstack_logical_vs_allocated_and_8tb",
+          text.includes("Blocos alocados") &&
+            text.includes("Limite lógico") &&
+            text.includes("8 TB") &&
+            !text.includes("Mover para Quarentena")
+        );
+        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        for (const btn of copyBtns) btn.click();
+        await sleep(60);
+        assert(
+          "orbstack_copy_cmds_safe",
+          copiedCommands.includes("docker system df") &&
+            copiedCommands.includes("orb status") &&
+            copiedCommands.every((c) => !c.includes("--privileged"))
+        );
+      }
+
+      // 2. ~/OrbStack 0-byte virtual mount -> 0 B + Somente leitura + mount notice.
+      const orbMountRow = rows.find((r) => (r.textContent || "").includes("~/OrbStack"));
+      assert("orbstack_mount_row_found", Boolean(orbMountRow));
+      if (orbMountRow) {
+        orbMountRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        assert(
+          "orbstack_mount_zero_bytes_readonly",
+          text.includes("0 B") &&
+            text.includes("Somente leitura") &&
+            text.includes("Mount virtual") &&
+            !text.includes("Mover para Quarentena")
+        );
+      }
+
+      // 3. Colima diffdisk -> Limite lógico vs Blocos alocados + diffdisk warning.
+      const colimaRow = rows.find((r) => (r.textContent || "").includes(".colima"));
+      assert("colima_row_found", Boolean(colimaRow));
+      if (colimaRow) {
+        colimaRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        assert("colima_diffdisk_warning", text.includes("diffdisk") && text.includes("colima status"));
+      }
+
+      // 4. Xcode DerivedData + CoreSimulator -> copy-only commands (including simctl delete unavailable).
+      const derivedRow = rows.find((r) => (r.textContent || "").includes("DerivedData"));
+      assert("xcode_derived_row_found", Boolean(derivedRow));
+      if (derivedRow) {
+        derivedRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        assert(
+          "xcode_derived_guided_readonly",
+          text.includes("DerivedData") &&
+            text.includes("Guiado") &&
+            !text.includes("Mover para Quarentena")
+        );
+      }
+
+      const simRow = rows.find((r) => (r.textContent || "").includes("CoreSimulator"));
+      assert("xcode_sim_row_found", Boolean(simRow));
+      if (simRow) {
+        simRow.click();
+        await sleep(120);
+        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        for (const btn of copyBtns) btn.click();
+        await sleep(60);
+        assert(
+          "xcode_simctl_delete_unavailable_copyable",
+          copiedCommands.includes("xcrun simctl delete unavailable"),
+          JSON.stringify(copiedCommands)
+        );
+      }
+    } catch (err) {
+      errors.push(String(err));
+    }
+    await fetch("/__e2e_result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
+    });
+  }
+
   window.addEventListener("load", () => {
     document.documentElement.setAttribute("data-theme", "dark");
     if (mode === "ai-verify") {
       runAiVerification();
+      return;
+    }
+    if (mode === "runtime-verify") {
+      runRuntimeVerification();
       return;
     }
     setTimeout(() => {
@@ -477,6 +600,7 @@ async function main() {
   mkdirSync(tmpProfile, { recursive: true });
   mkdirSync(aiEvidenceDir, { recursive: true });
   let aiVerifyResult = null;
+  let runtimeVerifyResult = null;
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -508,6 +632,24 @@ async function main() {
     );
     if (!aiVerifyResult?.ok) {
       throw new Error(`AI/LLM radar UI verification failed: ${JSON.stringify(aiVerifyResult)}`);
+    }
+
+    // Automated interactive UI verification for ENV-53 Containers (Docker/OrbStack/Colima) & Xcode.
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=bad-path&mode=runtime-verify`,
+      join(aiEvidenceDir, "ui-runtime-verify-final.png"),
+      join(tmpProfile, "runtime-verify")
+    );
+    runtimeVerifyResult = getVerifyResult();
+    writeFileSync(
+      join(aiEvidenceDir, "runtime-verify-result.json"),
+      JSON.stringify(runtimeVerifyResult, null, 2) + "\n"
+    );
+    if (!runtimeVerifyResult?.ok) {
+      throw new Error(
+        `Container/Xcode guided UI verification failed: ${JSON.stringify(runtimeVerifyResult)}`
+      );
     }
 
     await captureScreenshot(
@@ -561,7 +703,9 @@ async function main() {
         verdict,
         filesCount: files.length,
         aiRadarUiChecks: aiVerifyResult?.checks ?? null,
-        aiRadarCopiedCommands: aiVerifyResult?.copiedCommands ?? []
+        aiRadarCopiedCommands: aiVerifyResult?.copiedCommands ?? [],
+        runtimeGuidedUiChecks: runtimeVerifyResult?.checks ?? null,
+        runtimeGuidedCopiedCommands: runtimeVerifyResult?.copiedCommands ?? []
       },
       null,
       2

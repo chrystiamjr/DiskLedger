@@ -127,6 +127,15 @@ func TestBulkWalkerParityWithLstat(t *testing.T) {
 	if *resBulk.allocatedBytes != *resLstat.allocatedBytes {
 		t.Errorf("measureDir allocatedBytes bulk=%d lstat=%d", *resBulk.allocatedBytes, *resLstat.allocatedBytes)
 	}
+	if resBulk.logicalBytes == nil || resLstat.logicalBytes == nil {
+		t.Fatalf("measureDir logicalBytes nil: bulk=%v lstat=%v", resBulk.logicalBytes, resLstat.logicalBytes)
+	}
+	if *resBulk.logicalBytes != *resLstat.logicalBytes {
+		t.Errorf("measureDir logicalBytes bulk=%d lstat=%d", *resBulk.logicalBytes, *resLstat.logicalBytes)
+	}
+	if *resBulk.logicalBytes <= *resBulk.allocatedBytes {
+		t.Errorf("expected sparse dir logicalBytes (%d) > allocatedBytes (%d)", *resBulk.logicalBytes, *resBulk.allocatedBytes)
+	}
 	if resLstat.privateBytes != nil {
 		t.Errorf("lstatWalker unexpectedly reported privateBytes=%d", *resLstat.privateBytes)
 	}

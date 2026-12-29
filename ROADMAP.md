@@ -13,7 +13,7 @@ Planned enhancements for **DiskLedger** (Go + Wails v2 + Svelte 5 desktop app), 
 - **`.hprof` Header Validation & JVM Version Detection** — parse `.hprof` magic headers to skip truncated dumps and detect the originating JVM version.
 - **More Crash Dump Formats** — extend guided/reversible dump scanning to `.heapsnapshot` (Node/V8), `.dmp`, and `.core` files with per-format toggles in Settings.
 - **APFS Local Snapshots Panel** *(Shipped)* — read-only inspection of Time Machine local snapshots (`tmutil listlocalsnapshots /`) to explain non-reclaimed purgeable space.
-- **Guided Docker & Xcode Detail Views** — show safe read-only breakdown hints for Docker images/build cache and unused CoreSimulator runtimes.
+- **Guided Docker & Xcode Detail Views** *(Shipped)* — read-only guided detail views for Docker Desktop (`Docker.raw`), OrbStack (`data.img` ~8 TB sparse + `~/OrbStack` 0-byte virtual mount), Colima/Lima (`diffdisk`), and Xcode (`DerivedData` + `CoreSimulator` unused runtimes) with Logical Limit vs. Allocated Blocks and copy-only runtime commands.
 
 ## Desktop UX & Controls
 

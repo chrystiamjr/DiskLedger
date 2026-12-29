@@ -245,14 +245,34 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 
 	em := newFakeEmitter()
 	firstObs := make(chan struct{}, 1)
+	var holdFirstObs sync.Once
 	var replaced atomic.Bool
 	var leakedAfterReplace atomic.Int32
+	var app *App
 	em.onEmit = func(event string, data any) {
 		if event == EventScanObservation {
-			select {
-			case firstObs <- struct{}{}:
-			default:
-			}
+			holdFirstObs.Do(func() {
+				// Capture the active scan's suppression flag and hold the first emission
+				// until InspectRoot enters cancelAndWait(true), preventing fast runners
+				// from finishing all 80 overview roots before replacement starts.
+				app.mu.Lock()
+				suppressed := app.activeSuppressed
+				app.mu.Unlock()
+
+				select {
+				case firstObs <- struct{}{}:
+				default:
+				}
+
+				if suppressed != nil {
+					deadline := time.Now().Add(2 * time.Second)
+					for !suppressed.Load() && time.Now().Before(deadline) {
+						time.Sleep(time.Millisecond)
+					}
+					// Allow the immediately following cancel() in cancelAndWait to run.
+					time.Sleep(2 * time.Millisecond)
+				}
+			})
 			if replaced.Load() {
 				obs := data.(scanner.Observation)
 				if !strings.HasPrefix(obs.Path, inspectDir) {
@@ -267,7 +287,7 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 		}
 	}
 
-	app := NewAppWithOptions(Options{
+	app = NewAppWithOptions(Options{
 		HomeDir:    homeDir,
 		StateDir:   stateDir,
 		ConfigPath: filepath.Join(tmp, "config.conf"),
