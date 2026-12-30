@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
+    CompareScans,
     ExportDiagnosticReport,
     GetSettings,
     GetVolumeInfo,
     InspectRoot,
     ListLocalSnapshots,
     ListQuarantine,
+    ListScanHistory,
     PurgeQuarantine,
     ResetSettings,
     RestoreFromQuarantine,
@@ -22,6 +24,7 @@
   import { config as wailsConfig, report as wailsReport } from "../wailsjs/go/models";
   import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
+  import HistoryView from "./components/HistoryView.svelte";
   import Inspector from "./components/Inspector.svelte";
   import QuarantineView from "./components/QuarantineView.svelte";
   import ScanHub from "./components/ScanHub.svelte";
@@ -42,15 +45,18 @@
     shouldCancelOnNavigateOverview,
     type RetryOrigin
   } from "./lib/scanState";
+  import { pickDefaultComparison } from "./lib/historyDiff";
   import { resolveLocale, translate, type MessageKey } from "./lib/i18n";
   import type {
     ActiveTab,
+    HistoryEntry,
     LanguagePreference,
     Locale,
     Observation,
     ProgressEvent,
     QuarantineEntry,
     ReportFormat,
+    ScanDiff,
     ScanDoneEvent,
     ScanMode,
     Settings,
@@ -100,6 +106,14 @@
   let snapshotsLoading = $state(false);
   let snapshotsDrawerOpen = $state(false);
   let snapshotsReqId = 0;
+
+  let historyEntries = $state<HistoryEntry[]>([]);
+  let historyBeforeId = $state("");
+  let historyAfterId = $state("");
+  let scanDiff = $state<ScanDiff | null>(null);
+  let historyLoading = $state(false);
+  let historyError = $state<string | null>(null);
+  let diffReqId = 0;
 
   let exportingReport = $state(false);
 
@@ -195,6 +209,77 @@
     } catch (err) {
       quarantineError = formatQuarantineError(err, resolvedLocale);
     }
+  }
+
+  function applyHistoryEntries(entries: HistoryEntry[]) {
+    const previousLatestId = historyEntries[0]?.id ?? "";
+    historyEntries = entries;
+    const picked = pickDefaultComparison(
+      entries,
+      historyBeforeId,
+      historyAfterId,
+      previousLatestId
+    );
+    historyBeforeId = picked.beforeId;
+    historyAfterId = picked.afterId;
+    if (entries.length < 2) {
+      scanDiff = null;
+    }
+  }
+
+  async function loadScanDiff(beforeId: string, afterId: string) {
+    if (!beforeId || !afterId || beforeId === afterId) {
+      scanDiff = null;
+      return;
+    }
+    const reqId = ++diffReqId;
+    historyLoading = true;
+    historyError = null;
+    try {
+      const result = await CompareScans(beforeId, afterId);
+      if (reqId !== diffReqId) return;
+      scanDiff = (result as unknown as ScanDiff) ?? null;
+    } catch (err) {
+      if (reqId !== diffReqId) return;
+      scanDiff = null;
+      historyError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (reqId === diffReqId) {
+        historyLoading = false;
+      }
+    }
+  }
+
+  async function refreshHistory() {
+    historyLoading = true;
+    historyError = null;
+    try {
+      const list = await ListScanHistory();
+      const entries = Array.isArray(list) ? (list as unknown as HistoryEntry[]) : [];
+      applyHistoryEntries(entries);
+      if (activeTab === "history" && historyBeforeId && historyAfterId && historyBeforeId !== historyAfterId) {
+        await loadScanDiff(historyBeforeId, historyAfterId);
+      }
+    } catch (err) {
+      historyError = err instanceof Error ? err.message : String(err);
+    } finally {
+      historyLoading = false;
+    }
+  }
+
+  function handleSelectHistoryBefore(id: string) {
+    historyBeforeId = id;
+    void loadScanDiff(id, historyAfterId);
+  }
+
+  function handleSelectHistoryAfter(id: string) {
+    historyAfterId = id;
+    void loadScanDiff(historyBeforeId, id);
+  }
+
+  function handleStartScanFromHistory() {
+    activeTab = "overview";
+    void startFullScan();
   }
 
   async function refreshSnapshots() {
@@ -571,6 +656,8 @@
       selectedPath = list[0]?.path ?? null;
     } else if (tab === "quarantine") {
       void refreshQuarantine();
+    } else if (tab === "history") {
+      void refreshHistory();
     } else if (tab === "settings") {
       settingsError = null;
       if (!settings) void loadSettings();
@@ -582,6 +669,11 @@
     if (activeTab === "quarantine") {
       void refreshQuarantine();
       showToast(t("toast.quarantineRefreshed"));
+      return;
+    }
+    if (activeTab === "history") {
+      activeTab = "overview";
+      void startFullScan();
       return;
     }
     if (activeTab === "dumps") {
@@ -863,6 +955,9 @@
             showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
           }
           void refreshSnapshots();
+          if (finishedMode === "full" && !ev?.cancelled) {
+            void refreshHistory();
+          }
         })
       );
 
@@ -871,10 +966,26 @@
           quarantineEntries = Array.isArray(entries) ? entries : [];
         })
       );
+
+      unsubscribers.push(
+        EventsOn("history:updated", (entries: HistoryEntry[]) => {
+          const list = Array.isArray(entries) ? entries : [];
+          applyHistoryEntries(list);
+          if (
+            activeTab === "history" &&
+            historyBeforeId &&
+            historyAfterId &&
+            historyBeforeId !== historyAfterId
+          ) {
+            void loadScanDiff(historyBeforeId, historyAfterId);
+          }
+        })
+      );
     }
 
     void refreshVolumeInfo();
     void refreshQuarantine();
+    void refreshHistory();
     void refreshSnapshots();
     void loadSettings();
 
@@ -899,6 +1010,7 @@
     {volumeInfo}
     quarantineCount={quarantineEntries.length}
     quarantineBytes={stagedQuarantineBytes}
+    historyCount={historyEntries.length}
     {isScanning}
     {hasScanned}
     {resolvedTheme}
@@ -921,6 +1033,22 @@
       onPurge={handlePurge}
       onDismissError={() => (quarantineError = null)}
       onOpenSnapshots={handleOpenSnapshotsFromQuarantine}
+    />
+  {:else if activeTab === "history"}
+    <HistoryView
+      locale={resolvedLocale}
+      entries={historyEntries}
+      beforeId={historyBeforeId}
+      afterId={historyAfterId}
+      diff={scanDiff}
+      loading={historyLoading}
+      errorMessage={historyError}
+      {isScanning}
+      onSelectBefore={handleSelectHistoryBefore}
+      onSelectAfter={handleSelectHistoryAfter}
+      onRefresh={refreshHistory}
+      onDismissError={() => (historyError = null)}
+      onStartScan={handleStartScanFromHistory}
     />
   {:else if activeTab === "settings"}
     {#if settings}

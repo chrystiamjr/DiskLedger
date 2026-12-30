@@ -6,6 +6,10 @@ export function CancelScan() {
   return window['go']['bridge']['App']['CancelScan']();
 }
 
+export function CompareScans(arg1, arg2) {
+  return window['go']['bridge']['App']['CompareScans'](arg1, arg2);
+}
+
 export function ExportDiagnosticReport(arg1) {
   return window['go']['bridge']['App']['ExportDiagnosticReport'](arg1);
 }
@@ -28,6 +32,10 @@ export function ListLocalSnapshots() {
 
 export function ListQuarantine() {
   return window['go']['bridge']['App']['ListQuarantine']();
+}
+
+export function ListScanHistory() {
+  return window['go']['bridge']['App']['ListScanHistory']();
 }
 
 export function PurgeQuarantine(arg1) {

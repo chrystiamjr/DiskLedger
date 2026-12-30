@@ -4,6 +4,7 @@ export const enUS = {
   "topbar.tabOverview": "Overview",
   "topbar.tabDumps": ".hprof Dumps",
   "topbar.tabQuarantine": "Quarantine",
+  "topbar.tabHistory": "History",
   "topbar.tabSettings": "Settings",
   "topbar.volumeTooltip": "Main volume: {used} used of {total} ({available} free)",
   "topbar.volumeTooltipFallback": "Main volume capacity",
@@ -534,7 +535,54 @@ export const enUS = {
   "hint.possible_dump": "Check whether debugging still needs it",
   "hint.backups": "Review retention in the backup app",
   "hint.keep_protected": "Keep; not a cleanup candidate",
-  "hint.open_area": "Open this area to identify its contents"
+  "hint.open_area": "Open this area to identify its contents",
+
+  // History / Scan Diff
+  "history.aria": "Local scan history and before-vs-after comparison",
+  "history.title": "Scan History & Diff",
+  "history.subtitle":
+    "Last {max} completed scans saved locally in redacted JSON v1 (no cloud, no background daemon).",
+  "history.btnRefresh": "Refresh",
+  "history.btnClose": "Close",
+  "history.emptyTitle": "No saved scans yet.",
+  "history.emptySub":
+    "Run a full scan to save your first baseline locally. After cleaning via Quarantine or guided commands, run another scan to confirm reclaimed space.",
+  "history.btnStartScan": "Start first scan",
+  "history.singleTitle": "1 scan saved — run one more to compare.",
+  "history.singleSub":
+    "After moving items to Quarantine or running guided commands, start a new scan to see which folders grew or shrank.",
+  "history.singleMeta": "Saved {when} · {free} free · {count} area(s)",
+  "history.btnNewScan": "Run new scan",
+  "history.beforeLabel": "Before",
+  "history.afterLabel": "After",
+  "history.optionLabel": "{when} · {free} free · {count} items",
+  "history.sameScanWarn": "Select two different scans to compare space changes.",
+  "history.loading": "Comparing snapshots…",
+  "history.cardVolumeFree": "Volume free space Δ",
+  "history.cardVolumeSub": "{before} → {after}",
+  "history.cardMeasured": "Measured areas Δ",
+  "history.cardMeasuredSub": "{before} → {after}",
+  "history.cardQuarantine": "Quarantine Δ",
+  "history.cardQuarantineSub": "{before} → {after}",
+  "history.filterAria": "Filter diff items by change type",
+  "history.filterChanged": "Changed ({count})",
+  "history.filterShrank": "Shrank ({count})",
+  "history.filterGrew": "Grew ({count})",
+  "history.filterAddedRemoved": "Added / Removed ({count})",
+  "history.filterAll": "All ({count})",
+  "history.colPath": "Path",
+  "history.colBefore": "Before",
+  "history.colAfter": "After",
+  "history.colDelta": "Delta",
+  "history.noDiffItems": "No size differences detected between these two scans.",
+  "history.noFilterMatches": "No items match this filter.",
+  "history.statusShrank": "shrank",
+  "history.statusGrew": "grew",
+  "history.statusAdded": "added",
+  "history.statusRemoved": "removed",
+  "history.statusUnchanged": "unchanged",
+  "history.statusUnmeasured": "unmeasured",
+  "history.sourceDumps": ".hprof dump"
 } as const;
 
 export type MessageKey = keyof typeof enUS;

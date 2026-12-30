@@ -127,7 +127,7 @@ export interface Settings {
   appDetection: boolean;
 }
 
-export type ActiveTab = "overview" | "dumps" | "quarantine" | "settings";
+export type ActiveTab = "overview" | "dumps" | "quarantine" | "history" | "settings";
 
 export type ScanMode = "full" | "overview" | "inspect" | "retry" | "dumps";
 
@@ -162,4 +162,56 @@ export interface ExportReportResult {
   displayPath?: string;
   format: ReportFormat;
   bytesWritten: number;
+}
+
+export interface HistoryEntry {
+  id: string;
+  generatedAt: string;
+  volumePath: string;
+  volumeTotalBytes: number;
+  volumeUsedBytes: number;
+  volumeAvailableBytes: number;
+  overviewCount: number;
+  dumpsCount: number;
+  totalMeasuredBytes: number;
+  quarantineCount: number;
+  quarantineBytes: number;
+}
+
+export type DiffStatus =
+  | "grew"
+  | "shrank"
+  | "added"
+  | "removed"
+  | "unchanged"
+  | "unmeasured";
+
+export interface DiffItem {
+  path: string;
+  kind: string;
+  category: string;
+  source: string;
+  status: DiffStatus;
+  beforeBytes: number | null;
+  afterBytes: number | null;
+  deltaBytes: number;
+  beforeStatus?: string;
+  afterStatus?: string;
+}
+
+export interface ScanDiff {
+  before: HistoryEntry;
+  after: HistoryEntry;
+  volumeAvailableDelta: number;
+  volumeUsedDelta: number;
+  measuredDelta: number;
+  quarantineBytesDelta: number;
+  quarantineCountDelta: number;
+  grewCount: number;
+  shrankCount: number;
+  addedCount: number;
+  removedCount: number;
+  unchangedCount: number;
+  unmeasuredCount: number;
+  items: DiffItem[];
 }

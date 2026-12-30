@@ -19,6 +19,7 @@ Planned enhancements for **DiskLedger** (Go + Wails v2 + Svelte 5 desktop app), 
 
 - **Localization (i18n)** *(Shipped)* — language switch between `pt-BR` and `en-US` in **Configurações**.
 - **Export Diagnostic Report** *(Shipped)* — save a read-only JSON or Markdown storage summary from the GUI for sharing or historical tracking.
+- **Local Scan Diff (Before vs. After)** *(Shipped)* — bounded local history (last 20 redacted `schemaVersion: "1"` scans in `~/.local/state/diskledger/history/`) with a **Histórico** tab to compare any two scans and confirm reclaimed space after Quarantine or guided cleanup.
 - **Quarantine Retention Reminder** — optional indicator when items have stayed in Quarantine for more than N days without being restored or purged.
 - **Custom Keyboard Shortcuts** — quick navigation between tabs, drill-down back, and Inspector actions.
 

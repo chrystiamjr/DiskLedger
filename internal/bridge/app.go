@@ -28,6 +28,7 @@ const (
 	EventScanObservation   = "scan:observation"
 	EventScanDone          = "scan:done"
 	EventQuarantineUpdated = "quarantine:updated"
+	EventHistoryUpdated    = "history:updated"
 )
 
 const (
@@ -100,6 +101,7 @@ type App struct {
 	settingsPath      string
 	volumePath        string
 	quarantine        *quarantine.Manager
+	history           *report.HistoryStore
 	defaultRootsFn    func(homeDir string) []string
 	customRootsFn     bool
 	revealFn          func(path string) error
@@ -184,6 +186,11 @@ func NewAppWithOptions(opts Options) *App {
 		revealFn = defaultRevealInFinder
 	}
 
+	var historyStore *report.HistoryStore
+	if stateDir != "" {
+		historyStore = report.NewHistoryStore(filepath.Join(stateDir, "history"), report.DefaultHistoryRetention)
+	}
+
 	return &App{
 		emitter:           opts.Emitter,
 		homeDir:           homeDir,
@@ -192,6 +199,7 @@ func NewAppWithOptions(opts Options) *App {
 		settingsPath:      settingsPath,
 		volumePath:        volumePath,
 		quarantine:        quarantine.NewManager(stateDir, homeDir),
+		history:           historyStore,
 		defaultRootsFn:    defaultRootsFn,
 		customRootsFn:     customRootsFn,
 		revealFn:          revealFn,
@@ -312,6 +320,9 @@ func (a *App) StartFullScan() error {
 		defer cancelBudget()
 		deadline, _ := budgetCtx.Deadline()
 		totalCount := 0
+		var obsMu sync.Mutex
+		var overviewObs []scanner.Observation
+		var collectedDumps []scanner.Observation
 
 		if len(roots) > 0 {
 			emitProg(scanner.ProgressEvent{
@@ -325,6 +336,9 @@ func (a *App) StartFullScan() error {
 
 			emitOverviewObs := func(obs scanner.Observation) {
 				obs.Source = "overview"
+				obsMu.Lock()
+				overviewObs = append(overviewObs, obs)
+				obsMu.Unlock()
 				emitObs(obs)
 			}
 
@@ -464,6 +478,7 @@ func (a *App) StartFullScan() error {
 			}, excludedPaths...)
 			close(tickerStop)
 			<-tickerDone
+			collectedDumps = dumpObs
 			totalCount += len(dumpObs)
 			if err != nil && errors.Is(ctx.Err(), context.Canceled) {
 				return totalCount, ctx.Err()
@@ -471,6 +486,9 @@ func (a *App) StartFullScan() error {
 		}
 
 		if ctx.Err() == nil {
+			if totalCount > 0 {
+				a.recordScanHistory(settings.Language, overviewObs, collectedDumps)
+			}
 			emitProg(scanner.ProgressEvent{
 				Completed:   len(roots),
 				Total:       len(roots),
@@ -744,6 +762,38 @@ func (a *App) RevealInFinder(path string) error {
 	return a.revealFn(cleanPath)
 }
 
+// ListScanHistory returns saved schemaVersion "1" scan snapshots ordered newest-first.
+// It is strictly read-only and returns an empty slice when no history exists yet.
+func (a *App) ListScanHistory() ([]report.HistoryEntry, error) {
+	if a.history == nil {
+		return []report.HistoryEntry{}, nil
+	}
+	entries, err := a.history.List()
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		return []report.HistoryEntry{}, nil
+	}
+	return entries, nil
+}
+
+// CompareScans loads two saved schemaVersion "1" snapshots and computes a deterministic diff.
+func (a *App) CompareScans(beforeID, afterID string) (report.ScanDiff, error) {
+	if a.history == nil {
+		return report.ScanDiff{}, errors.New("scan history is not configured")
+	}
+	beforeDoc, err := a.history.Load(beforeID)
+	if err != nil {
+		return report.ScanDiff{}, fmt.Errorf("load before snapshot: %w", err)
+	}
+	afterDoc, err := a.history.Load(afterID)
+	if err != nil {
+		return report.ScanDiff{}, fmt.Errorf("load after snapshot: %w", err)
+	}
+	return report.CompareDocuments(beforeID, beforeDoc, afterID, afterDoc)
+}
+
 // ExportDiagnosticReport builds and renders a privacy-redacted diagnostic report,
 // prompts the user for a destination path, and writes the file atomically.
 func (a *App) ExportDiagnosticReport(req report.ExportRequest) (report.ExportResult, error) {
@@ -933,6 +983,52 @@ func (a *App) emitQuarantineUpdated() {
 		entries = []quarantine.Entry{}
 	}
 	a.emit(EventQuarantineUpdated, entries)
+}
+
+func (a *App) recordScanHistory(locale string, overview, dumps []scanner.Observation) {
+	if a.history == nil {
+		return
+	}
+	vol, _ := scanner.VolumeSnapshot(a.volumePath)
+	qEntries, _ := a.quarantine.List()
+	stagedCount := 0
+	var stagedBytes int64
+	for _, entry := range qEntries {
+		if entry.Status == quarantine.StatusStaged {
+			stagedCount++
+			stagedBytes += entry.AllocatedBytes
+		}
+	}
+	doc, err := report.BuildDocument(report.ExportRequest{
+		Format:          report.FormatJSON,
+		Locale:          locale,
+		Volume:          vol,
+		Overview:        overview,
+		Dumps:           dumps,
+		QuarantineCount: stagedCount,
+		QuarantineBytes: stagedBytes,
+	}, a.homeDir, time.Now().UTC())
+	if err != nil {
+		return
+	}
+	if _, err := a.history.Save(doc); err != nil {
+		return
+	}
+	a.emitHistoryUpdated()
+}
+
+func (a *App) emitHistoryUpdated() {
+	if a.history == nil {
+		return
+	}
+	entries, err := a.history.List()
+	if err != nil {
+		return
+	}
+	if entries == nil {
+		entries = []report.HistoryEntry{}
+	}
+	a.emit(EventHistoryUpdated, entries)
 }
 
 func defaultRevealInFinder(path string) error {

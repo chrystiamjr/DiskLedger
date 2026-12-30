@@ -106,6 +106,23 @@ function buildShimScript(fixture, mode) {
         SaveSettings: async (s) => s,
         ResetSettings: async () => settings,
         ListQuarantine: async () => fixture.quarantine || [],
+        ListScanHistory: async () => fixture.history || [],
+        CompareScans: async () => ({
+          before: {},
+          after: {},
+          volumeAvailableDelta: 0,
+          volumeUsedDelta: 0,
+          measuredDelta: 0,
+          quarantineBytesDelta: 0,
+          quarantineCountDelta: 0,
+          grewCount: 0,
+          shrankCount: 0,
+          addedCount: 0,
+          removedCount: 0,
+          unchangedCount: 0,
+          unmeasuredCount: 0,
+          items: []
+        }),
         ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
         StartFullScan: async () => {
           setTimeout(() => {
