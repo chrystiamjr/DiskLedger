@@ -8,7 +8,7 @@ DiskLedger uses a two-branch governance model (**`control-room` → `main`**) so
 flowchart LR
   Dev["feat/* · fix/* · docs/* PR"] --> CR["control-room (Quality Checks + /reviewed)"]
   CR -- "Friday 16:00 BRT (cron) or manual Promote workflow" --> RelPR["release/control-room -> main PR (CHANGELOG.md + security audit + mandatory E2E + /reviewed)"]
-  RelPR -- "Merge to main" --> Rel["Auto Tag vX.Y.Z + Universal macOS .zip + SHA256SUMS + GitHub Release"]
+  RelPR -- "Merge to main" --> Rel["Auto Tag vX.Y.Z + Universal macOS .zip + SHA256SUMS + GitHub Release + Homebrew Tap Cask"]
 ```
 
 ## 1. Day-to-Day Integration (`control-room`)
@@ -41,3 +41,8 @@ flowchart LR
   3. Creates and pushes the annotated tag `vX.Y.Z` on `main`.
   4. Publishes the GitHub Release using the exact matching section from `CHANGELOG.md`.
   5. Fast-forwards `control-room` to `main` if no newer commits arrived on `control-room`.
+  6. For stable SemVer releases (non-prerelease tags), runs `update-homebrew-tap` to render `Casks/diskledger.rb` via [`scripts/homebrew-cask.mjs`](../../scripts/homebrew-cask.mjs), verify Ruby syntax (`ruby -c`), and push the updated cask to [`chrystiamjr/homebrew-tap`](https://github.com/chrystiamjr/homebrew-tap).
+
+### Required Release Secrets
+
+- `HOMEBREW_TAP_TOKEN`: fine-grained GitHub Personal Access Token scoped to `chrystiamjr/homebrew-tap` with **Contents: Read and write** permission. `update-homebrew-tap` fails strictly if this secret is missing so no stable release drifts out of sync with the Homebrew Cask.
