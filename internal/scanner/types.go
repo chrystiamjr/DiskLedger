@@ -42,8 +42,8 @@ type Observation struct {
 	ReviewPriority    int               `json:"reviewPriority"`
 	ActionMode        policy.ActionMode `json:"actionMode"`
 	Eligible          bool              `json:"eligible"`
-	CriticalProtected bool              `json:"criticalProtected,omitempty"`
-	IsVirtualDisk     bool              `json:"isVirtualDisk,omitempty"`
+	CriticalProtected bool              `json:"criticalProtected"`
+	IsVirtualDisk     bool              `json:"isVirtualDisk"`
 	NoticeKey         string            `json:"noticeKey,omitempty"`
 	NoticeSeverity    string            `json:"noticeSeverity,omitempty"`
 	Hint              string            `json:"hint"`
@@ -83,6 +83,5 @@ type Options struct {
 	HomeDir          string                      `json:"homeDir"`
 	ExcludedPatterns []string                    `json:"excludedPatterns,omitempty"`
 	Env              *classify.EnvConfig         `json:"-"`
-	AIEnv            *classify.AIEnvConfig       `json:"-"`
 	WorktreeStatusFn classify.WorktreeStatusFunc `json:"-"`
 }

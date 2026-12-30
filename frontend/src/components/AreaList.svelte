@@ -1,17 +1,22 @@
 <script lang="ts">
   import {
+    computeBarWidth,
+    computeMaxAllocatedBytes,
+    formatAttentionSubtext,
+    formatRowSubtext,
+    summarizeCheckedObservations
+  } from "../lib/areaList";
+  import {
     filterByMinAgeDays,
     filterByMinDisplayMiB,
-    formatAgeDays,
     formatBinaryBytes,
     formatElapsed,
-    formatObservationHint,
     formatStatusShort,
     hasSharedApfsBlocks,
     splitObservations
   } from "../lib/format";
   import { isCriticalProtected } from "../lib/notices";
-  import { breadcrumbLabel, pruneOverlappingPaths, shortenHomePath } from "../lib/paths";
+  import { breadcrumbLabel, shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
 
@@ -143,36 +148,12 @@
   let hiddenRecentCount = $derived(filteredByAge.hiddenCount);
   let attention = $derived(grouped.attention);
 
-  let maxBytes = $derived.by(() => {
-    let max = 1;
-    for (const item of measured) {
-      if (item.allocatedBytes != null && item.allocatedBytes > max) {
-        max = item.allocatedBytes;
-      }
-    }
-    return max;
-  });
+  let maxBytes = $derived(computeMaxAllocatedBytes(measured));
 
-  let checkedSummary = $derived.by(() => {
-    const eligibleChecked = measured.filter((item) => item.eligible && checkedPaths.has(item.path));
-    const nonOverlappingList = pruneOverlappingPaths(eligibleChecked.map((item) => item.path));
-    const nonOverlapping = new Set(nonOverlappingList);
-    let count = 0;
-    let bytes = 0;
-    for (const item of eligibleChecked) {
-      if (nonOverlapping.has(item.path)) {
-        count++;
-        bytes += item.allocatedBytes ?? 0;
-      }
-    }
-    return { count, bytes, paths: nonOverlappingList };
-  });
+  let checkedSummary = $derived(summarizeCheckedObservations(measured, checkedPaths));
 
   function barWidth(obs: Observation): number {
-    if (obs.allocatedBytes == null || obs.allocatedBytes <= 0) {
-      return 0;
-    }
-    return Math.max(4, Math.min(100, Math.round((obs.allocatedBytes / maxBytes) * 100)));
+    return computeBarWidth(obs, maxBytes);
   }
 
   function displayLabel(obs: Observation): string {
@@ -180,44 +161,11 @@
   }
 
   function rowSubtext(obs: Observation): string {
-    const parts: string[] = [];
-    if (obs.app && obs.app !== "—") {
-      parts.push(obs.app);
-    }
-    if (
-      mode === "dumps" ||
-      obs.category === "possible_dump" ||
-      minAgeDays > 0 ||
-      obs.hintKey?.startsWith("hint.pkg_") ||
-      obs.hintKey?.startsWith("hint.worktree_")
-    ) {
-      const age = formatAgeDays(obs.modTimeUnix, Date.now(), locale);
-      if (age) parts.push(age);
-    }
-    if (obs.status === "partial") {
-      parts.push(t("list.subPartial"));
-    } else if (obs.status === "duplicate_hardlink") {
-      parts.push(t("list.subHardlink"));
-    } else if (obs.status === "skipped_symlink") {
-      parts.push(t("list.subSymlink"));
-    } else if (obs.status === "skipped_mount") {
-      parts.push(t("list.subMount"));
-    }
-    const localizedHint = formatObservationHint(obs, locale);
-    if (localizedHint) {
-      parts.push(localizedHint);
-    }
-    return parts.join(" · ");
+    return formatRowSubtext(obs, { mode, minAgeDays, locale });
   }
 
   function attentionSubtext(obs: Observation): string {
-    if (obs.status === "permission_denied") {
-      return t("list.attentionPermission");
-    }
-    if (obs.status === "timeout") {
-      return t("list.attentionTimeout");
-    }
-    return obs.detail || formatObservationHint(obs, locale) || t("list.attentionFallback");
+    return formatAttentionSubtext(obs, locale);
   }
 
   function handleRowKeydown(event: KeyboardEvent, obs: Observation) {

@@ -785,12 +785,12 @@ func TestEvaluateAIModelsAndHuggingFaceNoPartialQuarantine(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dec := EvaluateWithEnv(tc.path, tc.kind, home, env)
+			dec := EvaluateWithEnvConfig(tc.path, tc.kind, home, classify.EnvConfig{AI: env})
 			if dec.Eligible {
-				t.Fatalf("EvaluateWithEnv(%q) Eligible = true, want false", tc.path)
+				t.Fatalf("EvaluateWithEnvConfig(%q) Eligible = true, want false", tc.path)
 			}
 			if dec.Mode != ModeGuided {
-				t.Fatalf("EvaluateWithEnv(%q) Mode = %q, want %q", tc.path, dec.Mode, ModeGuided)
+				t.Fatalf("EvaluateWithEnvConfig(%q) Mode = %q, want %q", tc.path, dec.Mode, ModeGuided)
 			}
 			if dec.GuidedCommand != tc.wantPrimary {
 				t.Fatalf("GuidedCommand = %q, want %q", dec.GuidedCommand, tc.wantPrimary)
@@ -826,10 +826,10 @@ func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
 	if err := os.MkdirAll(customOllama, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := classify.AIEnvConfig{OllamaLaunchctlModels: customOllama}
+	env := classify.EnvConfig{AI: classify.AIEnvConfig{OllamaLaunchctlModels: customOllama}}
 
 	t.Run("rejects partial blob file inside huggingface hub", func(t *testing.T) {
-		dec, err := EvaluateForStageWithEnv(hfBlob, home, env)
+		dec, err := EvaluateForStageWithEnvConfig(hfBlob, home, env)
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -839,7 +839,7 @@ func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
 	})
 
 	t.Run("rejects parent .cache directory containing huggingface hub", func(t *testing.T) {
-		dec, err := EvaluateForStageWithEnv(filepath.Join(home, ".cache"), home, env)
+		dec, err := EvaluateForStageWithEnvConfig(filepath.Join(home, ".cache"), home, env)
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -849,7 +849,7 @@ func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
 	})
 
 	t.Run("rejects parent directory containing launchctl Ollama override", func(t *testing.T) {
-		dec, err := EvaluateForStageWithEnv(customParent, home, env)
+		dec, err := EvaluateForStageWithEnvConfig(customParent, home, env)
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -859,7 +859,7 @@ func TestEvaluateForStageBlocksAIModelsAndParentContainers(t *testing.T) {
 	})
 
 	t.Run("still allows unrelated safe sibling cache directory", func(t *testing.T) {
-		dec, err := EvaluateForStageWithEnv(safeSibling, home, env)
+		dec, err := EvaluateForStageWithEnvConfig(safeSibling, home, env)
 		if err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}

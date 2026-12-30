@@ -329,9 +329,13 @@ async function runPkgWorktreeVerification({ copiedCommands }) {
   await reportResult({ ok: errors.length === 0, checks, copiedCommands, errors });
 }
 
-async function runHistoryVerification({ compareCalls }) {
+async function runHistoryVerification({ fixture, compareCalls }) {
   const { errors, checks, assert } = createCollector();
   try {
+    const beforeId = fixture.history?.[1]?.id;
+    const afterId = fixture.history?.[0]?.id;
+    assert("history_real_go_fixture_present", Boolean(beforeId && afterId && fixture.historyDiff));
+
     const historyTab = await waitFor(() => findTab("Histórico"));
     assert("history_tab_found", Boolean(historyTab));
     historyTab?.click();
@@ -352,19 +356,26 @@ async function runHistoryVerification({ compareCalls }) {
 
     const tableRows = await waitFor(() => {
       const list = Array.from(document.querySelectorAll(".diff-table tbody tr"));
-      return list.length === 3 ? list : null;
+      return list.length >= 1 ? list : null;
     });
-    assert("history_diff_table_rendered_3_changed", Boolean(tableRows));
+    assert("history_diff_table_rendered_real_changes", Boolean(tableRows && tableRows.length >= 1));
     assert(
       "history_compare_auto_called",
-      compareCalls.some((c) => c.beforeId === "scan-1" && c.afterId === "scan-2")
+      compareCalls.some((c) => c.beforeId === beforeId && c.afterId === afterId),
+      JSON.stringify({ compareCalls, beforeId, afterId })
+    );
+    const tableText = (tableRows || []).map((el) => el.textContent || "").join(" | ");
+    assert(
+      "history_diff_shows_shrank_gradle_cache",
+      tableText.includes(".gradle/caches") && tableText.includes("encolheu") && tableText.includes("-128"),
+      tableText
     );
     const cardsText = Array.from(document.querySelectorAll(".summary-card"))
       .map((el) => el.textContent || "")
       .join(" | ");
     assert(
       "history_cards_show_reclaimed_space",
-      cardsText.includes("+14,0 GiB") && cardsText.includes("-13,0 GiB"),
+      cardsText.includes("-") && cardsText.includes("KiB"),
       cardsText
     );
   } catch (err) {

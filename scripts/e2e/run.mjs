@@ -25,6 +25,18 @@ const MIME = {
 
 const BROWSER_DIR = resolve(fileURLToPath(new URL("./browser", import.meta.url)));
 
+const VERIFY_SCENARIOS = [
+  { mode: "ai-verify", scenario: "bad-path", label: "AI/LLM radar", resultKey: "aiRadar" },
+  { mode: "runtime-verify", scenario: "bad-path", label: "Container/Xcode guided", resultKey: "runtimeGuided" },
+  { mode: "pkg-verify", scenario: "bad-path", label: "Package stores/worktrees", resultKey: "pkgWorktree" },
+  { mode: "history-verify", scenario: "happy-path", label: "History diff", resultKey: "historyDiff" }
+];
+
+const EXTRA_SCREENSHOTS = [
+  { mode: "ai-hf", scenario: "bad-path", file: "ui-ai-hf.png" },
+  { mode: "ai-ollama", scenario: "bad-path", file: "ui-ai-ollama.png" }
+];
+
 function findChromeBinary() {
   const candidates = [
     process.env.CHROME_BIN,
@@ -258,10 +270,7 @@ async function main() {
   const aiEvidenceDir = join(outDir, "ai-radar-evidence");
   mkdirSync(tmpProfile, { recursive: true });
   mkdirSync(aiEvidenceDir, { recursive: true });
-  let aiVerifyResult = null;
-  let runtimeVerifyResult = null;
-  let pkgVerifyResult = null;
-  let historyVerifyResult = null;
+  const verifyResults = {};
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -279,88 +288,32 @@ async function main() {
       );
     }
 
-    // Automated interactive UI verification for ENV-52 AI/LLM radar (zero Ollama install needed).
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-verify`,
-      join(aiEvidenceDir, "ui-ai-verify-final.png"),
-      join(tmpProfile, "ai-verify")
-    );
-    aiVerifyResult = getVerifyResult();
-    writeFileSync(
-      join(aiEvidenceDir, "ai-verify-result.json"),
-      JSON.stringify(aiVerifyResult, null, 2) + "\n"
-    );
-    if (!aiVerifyResult?.ok) {
-      throw new Error(`AI/LLM radar UI verification failed: ${JSON.stringify(aiVerifyResult)}`);
+    for (const v of VERIFY_SCENARIOS) {
+      await captureScreenshot(
+        chromeBin,
+        `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(v.scenario)}&mode=${encodeURIComponent(v.mode)}`,
+        join(aiEvidenceDir, `ui-${v.mode}-final.png`),
+        join(tmpProfile, v.mode)
+      );
+      const res = getVerifyResult();
+      verifyResults[v.resultKey] = res;
+      writeFileSync(
+        join(aiEvidenceDir, `${v.mode}-result.json`),
+        JSON.stringify(res, null, 2) + "\n"
+      );
+      if (!res?.ok) {
+        throw new Error(`${v.label} UI verification failed: ${JSON.stringify(res)}`);
+      }
     }
 
-    // Automated interactive UI verification for ENV-53 Containers (Docker/OrbStack/Colima) & Xcode.
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=bad-path&mode=runtime-verify`,
-      join(aiEvidenceDir, "ui-runtime-verify-final.png"),
-      join(tmpProfile, "runtime-verify")
-    );
-    runtimeVerifyResult = getVerifyResult();
-    writeFileSync(
-      join(aiEvidenceDir, "runtime-verify-result.json"),
-      JSON.stringify(runtimeVerifyResult, null, 2) + "\n"
-    );
-    if (!runtimeVerifyResult?.ok) {
-      throw new Error(
-        `Container/Xcode guided UI verification failed: ${JSON.stringify(runtimeVerifyResult)}`
+    for (const shot of EXTRA_SCREENSHOTS) {
+      await captureScreenshot(
+        chromeBin,
+        `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(shot.scenario)}&mode=${encodeURIComponent(shot.mode)}`,
+        join(aiEvidenceDir, shot.file),
+        join(tmpProfile, shot.mode)
       );
     }
-
-    // Automated interactive UI verification for ENV-54 package stores, age filter, and clean/dirty worktrees.
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=bad-path&mode=pkg-verify`,
-      join(aiEvidenceDir, "ui-pkg-verify-final.png"),
-      join(tmpProfile, "pkg-verify")
-    );
-    pkgVerifyResult = getVerifyResult();
-    writeFileSync(
-      join(aiEvidenceDir, "pkg-verify-result.json"),
-      JSON.stringify(pkgVerifyResult, null, 2) + "\n"
-    );
-    if (!pkgVerifyResult?.ok) {
-      throw new Error(
-        `Package stores/worktrees UI verification failed: ${JSON.stringify(pkgVerifyResult)}`
-      );
-    }
-
-    // Automated interactive UI verification for ENV-57 Local Scan History & Diff tab.
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=happy-path&mode=history-verify`,
-      join(aiEvidenceDir, "ui-history-verify-final.png"),
-      join(tmpProfile, "history-verify")
-    );
-    historyVerifyResult = getVerifyResult();
-    writeFileSync(
-      join(aiEvidenceDir, "history-verify-result.json"),
-      JSON.stringify(historyVerifyResult, null, 2) + "\n"
-    );
-    if (!historyVerifyResult?.ok) {
-      throw new Error(
-        `History diff UI verification failed: ${JSON.stringify(historyVerifyResult)}`
-      );
-    }
-
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-hf`,
-      join(aiEvidenceDir, "ui-ai-hf.png"),
-      join(tmpProfile, "ai-hf")
-    );
-    await captureScreenshot(
-      chromeBin,
-      `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-ollama`,
-      join(aiEvidenceDir, "ui-ai-ollama.png"),
-      join(tmpProfile, "ai-ollama")
-    );
   } finally {
     server.close();
     rmSync(tmpProfile, { recursive: true, force: true });
@@ -399,13 +352,13 @@ async function main() {
         evidenceDir,
         verdict,
         filesCount: files.length,
-        aiRadarUiChecks: aiVerifyResult?.checks ?? null,
-        aiRadarCopiedCommands: aiVerifyResult?.copiedCommands ?? [],
-        runtimeGuidedUiChecks: runtimeVerifyResult?.checks ?? null,
-        runtimeGuidedCopiedCommands: runtimeVerifyResult?.copiedCommands ?? [],
-        pkgWorktreeUiChecks: pkgVerifyResult?.checks ?? null,
-        pkgWorktreeCopiedCommands: pkgVerifyResult?.copiedCommands ?? [],
-        historyDiffUiChecks: historyVerifyResult?.checks ?? null
+        aiRadarUiChecks: verifyResults.aiRadar?.checks ?? null,
+        aiRadarCopiedCommands: verifyResults.aiRadar?.copiedCommands ?? [],
+        runtimeGuidedUiChecks: verifyResults.runtimeGuided?.checks ?? null,
+        runtimeGuidedCopiedCommands: verifyResults.runtimeGuided?.copiedCommands ?? [],
+        pkgWorktreeUiChecks: verifyResults.pkgWorktree?.checks ?? null,
+        pkgWorktreeCopiedCommands: verifyResults.pkgWorktree?.copiedCommands ?? [],
+        historyDiffUiChecks: verifyResults.historyDiff?.checks ?? null
       },
       null,
       2

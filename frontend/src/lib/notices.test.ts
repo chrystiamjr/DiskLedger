@@ -7,65 +7,14 @@ import {
 } from "./notices";
 
 describe("isVirtualDiskItem & isCriticalProtected", () => {
-  it("honors authoritative backend flags first and falls back safely for legacy fixtures", () => {
-    expect(
-      isVirtualDiskItem({
-        isVirtualDisk: true,
-        category: "unknown",
-        kind: "file"
-      })
-    ).toBe(true);
-    expect(
-      isVirtualDiskItem({
-        isVirtualDisk: false,
-        category: "virtual_disk",
-        kind: "file"
-      })
-    ).toBe(false);
-    expect(
-      isVirtualDiskItem({
-        category: "virtual_disk",
-        kind: "mount",
-        hintKey: "hint.orbstack_mount"
-      })
-    ).toBe(false);
-    expect(
-      isVirtualDiskItem({
-        category: "virtual_disk",
-        kind: "file"
-      })
-    ).toBe(true);
+  it("trusts only authoritative backend policy flags", () => {
+    expect(isVirtualDiskItem({ isVirtualDisk: true })).toBe(true);
+    expect(isVirtualDiskItem({ isVirtualDisk: false })).toBe(false);
+    expect(isVirtualDiskItem({})).toBe(false);
 
-    expect(
-      isCriticalProtected({
-        criticalProtected: true,
-        eligible: false,
-        category: "unknown",
-        kind: "directory"
-      })
-    ).toBe(true);
-    expect(
-      isCriticalProtected({
-        eligible: true,
-        category: "virtual_disk",
-        kind: "file"
-      })
-    ).toBe(false);
-    expect(
-      isCriticalProtected({
-        eligible: false,
-        category: "virtual_disk",
-        kind: "mount",
-        hintKey: "hint.orbstack_mount"
-      })
-    ).toBe(false);
-    expect(
-      isCriticalProtected({
-        eligible: false,
-        category: "system",
-        kind: "directory"
-      })
-    ).toBe(true);
+    expect(isCriticalProtected({ criticalProtected: true })).toBe(true);
+    expect(isCriticalProtected({ criticalProtected: false })).toBe(false);
+    expect(isCriticalProtected({})).toBe(false);
   });
 });
 
@@ -75,10 +24,7 @@ describe("resolveObservationNotice", () => {
       {
         noticeKey: "warn.docker",
         noticeSeverity: "danger",
-        criticalProtected: true,
-        eligible: false,
-        category: "virtual_disk",
-        kind: "file"
+        criticalProtected: true
       },
       "pt-BR"
     );
@@ -89,10 +35,7 @@ describe("resolveObservationNotice", () => {
     const gitEn = resolveObservationNotice(
       {
         noticeKey: "warn.git",
-        criticalProtected: true,
-        eligible: false,
-        category: "repository_metadata",
-        kind: "directory"
+        criticalProtected: true
       },
       "en-US"
     );
@@ -100,13 +43,20 @@ describe("resolveObservationNotice", () => {
     expect(gitEn?.title).toContain("Git");
     expect(gitEn?.safeAlternative).toBeUndefined();
 
+    const pkgInfo = resolveObservationNotice(
+      {
+        noticeKey: "warn.pkg_store",
+        criticalProtected: false
+      },
+      "en-US"
+    );
+    expect(pkgInfo?.severity).toBe("info");
+
     const bun = resolveObservationNotice(
       {
         noticeKey: "warn.bun_cache",
         noticeSeverity: "danger",
-        eligible: false,
-        category: "cache_location",
-        kind: "directory"
+        criticalProtected: false
       },
       "en-US"
     );
@@ -116,50 +66,16 @@ describe("resolveObservationNotice", () => {
     const unknown = resolveObservationNotice(
       {
         noticeKey: "warn.does_not_exist",
-        eligible: false,
-        category: "unknown",
-        kind: "directory"
+        criticalProtected: false
       },
       "en-US"
     );
     expect(unknown).toBeNull();
   });
 
-  it("supports hintKey and category fallbacks for legacy fixtures without noticeKey", () => {
-    const hf = resolveObservationNotice(
-      {
-        eligible: false,
-        category: "ai_models",
-        kind: "directory",
-        hintKey: "hint.ai_huggingface"
-      },
-      "en-US"
-    );
-    expect(hf?.severity).toBe("danger");
-    expect(hf?.title).toContain("Hugging Face");
-
-    const sim = resolveObservationNotice(
-      {
-        eligible: false,
-        category: "simulators",
-        kind: "directory"
-      },
-      "en-US"
-    );
-    expect(sim?.severity).toBe("info");
-    expect(sim?.title).toContain("CoreSimulator");
-
-    for (const category of ["virtual_disk", "system", "repository_metadata", "backups"] as const) {
-      const notice = resolveObservationNotice(
-        { eligible: false, category, kind: "directory" },
-        "pt-BR"
-      );
-      expect(notice?.severity).toBe("danger");
-    }
-
-    expect(
-      resolveObservationNotice({ eligible: true, category: "cache_location", kind: "directory" })
-    ).toBeNull();
+  it("returns null when backend emits no noticeKey (single safety authority)", () => {
+    expect(resolveObservationNotice({ criticalProtected: false })).toBeNull();
+    expect(resolveObservationNotice({ criticalProtected: true })).toBeNull();
   });
 });
 

@@ -14,6 +14,7 @@ import (
 	"github.com/envolvosystems/heap-sweeper/internal/classify"
 	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/policy"
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 func writeBytes(t *testing.T, path string, size int) {
@@ -627,7 +628,7 @@ func TestActionModeNormalizedForPermissionDeniedAndMissing(t *testing.T) {
 	// 1. Permission-denied observation on an otherwise quarantine-eligible cache dir
 	// must normalize ActionMode to ModeReadOnly (not ModeQuarantine).
 	cachePath := filepath.Join(home, ".cache", "locked-pkg")
-	deniedObs := buildObservation(cachePath, "directory", StatusPermissionDenied, nil, nil, 0, 0, "", "permission denied", home)
+	deniedObs := newEvalScope(Options{HomeDir: home}).buildObservation(cachePath, "directory", StatusPermissionDenied, nil, nil, 0, 0, "", "permission denied")
 	if deniedObs.Eligible {
 		t.Errorf("permission_denied eligible = true, want false")
 	}
@@ -692,12 +693,12 @@ func TestScanDumpsSkipsArbitraryTopLevelSymlink(t *testing.T) {
 		t.Fatalf("symlink userLink: %v", err)
 	}
 
-	if isMacOSRootSymlink(userLink) {
-		t.Fatalf("isMacOSRootSymlink(%q) = true, want false", userLink)
+	if safepath.IsMacOSRootSymlink(userLink) {
+		t.Fatalf("safepath.IsMacOSRootSymlink(%q) = true, want false", userLink)
 	}
 	if info, err := os.Lstat("/tmp"); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if !isMacOSRootSymlink("/tmp") {
-			t.Errorf("isMacOSRootSymlink(/tmp) = false, want true on macOS")
+		if !safepath.IsMacOSRootSymlink("/tmp") {
+			t.Errorf("safepath.IsMacOSRootSymlink(/tmp) = false, want true on macOS")
 		}
 	}
 

@@ -292,7 +292,6 @@ func (a *App) buildScannerOptions(
 		HomeDir:          a.homeDir,
 		ExcludedPatterns: settings.ExcludedPatterns,
 		Env:              &env,
-		AIEnv:            &env.AI,
 		WorktreeStatusFn: a.worktreeStatusFn,
 	}
 	return opts, env
@@ -320,7 +319,7 @@ func (a *App) StartFullScan() error {
 	if a.customRootsFn {
 		roots = a.defaultRootsFn(a.homeDir)
 	} else {
-		roots = scanner.RootsForSettingsWithEnv(a.homeDir, settings, env.AI)
+		roots = scanner.RootsForSettingsWithEnv(a.homeDir, settings, env)
 	}
 
 	var excludedDumpPaths []string

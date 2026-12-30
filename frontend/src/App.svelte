@@ -2,27 +2,18 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
-    CompareScans,
-    ExportDiagnosticReport,
-    GetSettings,
     GetVolumeInfo,
     InspectRoot,
-    ListLocalSnapshots,
     ListQuarantine,
-    ListScanHistory,
     PurgeQuarantine,
-    ResetSettings,
     RestoreFromQuarantine,
     RetryArea,
     RevealInFinder,
-    SaveSettings,
     ScanDumps,
     SelectDirectory,
     StageToQuarantine,
     StartFullScan
   } from "../wailsjs/go/bridge/App";
-  import { config as wailsConfig, report as wailsReport } from "../wailsjs/go/models";
-  import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
   import HistoryView from "./components/HistoryView.svelte";
   import Inspector from "./components/Inspector.svelte";
@@ -31,6 +22,18 @@
   import SettingsView from "./components/SettingsView.svelte";
   import SnapshotsDrawer from "./components/SnapshotsDrawer.svelte";
   import Topbar from "./components/Topbar.svelte";
+  import { summarizeStagedQuarantine } from "./lib/areaList";
+  import {
+    copyTextToClipboard,
+    exportReport,
+    fetchLocalSnapshots,
+    fetchScanDiff,
+    fetchScanHistory,
+    fetchSettings,
+    persistSettings,
+    restoreDefaultSettings,
+    subscribeBackendEvents
+  } from "./lib/bridge";
   import { formatQuarantineError } from "./lib/format";
   import {
     inferHomeDirFromObservation,
@@ -57,11 +60,9 @@
     LanguagePreference,
     Locale,
     Observation,
-    ProgressEvent,
     QuarantineEntry,
     ReportFormat,
     ScanDiff,
-    ScanDoneEvent,
     Settings,
     SnapshotReport,
     ThemeMode,
@@ -133,11 +134,7 @@
     return visibleObservations.find((obs) => obs.path === scan.selectedPath) ?? null;
   });
 
-  let stagedQuarantineBytes = $derived(
-    quarantineEntries
-      .filter((entry) => entry.status === "staged")
-      .reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
-  );
+  let stagedQuarantineBytes = $derived(summarizeStagedQuarantine(quarantineEntries).bytes);
 
   let snapshotCount = $derived(
     snapshotsReport?.available ? snapshotsReport.snapshots.length : 0
@@ -218,9 +215,9 @@
     historyLoading = true;
     historyError = null;
     try {
-      const result = await CompareScans(beforeId, afterId);
+      const result = await fetchScanDiff(beforeId, afterId);
       if (reqId !== diffReqId) return;
-      scanDiff = (result as unknown as ScanDiff) ?? null;
+      scanDiff = result;
     } catch (err) {
       if (reqId !== diffReqId) return;
       scanDiff = null;
@@ -236,8 +233,7 @@
     historyLoading = true;
     historyError = null;
     try {
-      const list = await ListScanHistory();
-      const entries = Array.isArray(list) ? (list as unknown as HistoryEntry[]) : [];
+      const entries = await fetchScanHistory();
       applyHistoryEntries(entries);
       if (activeTab === "history" && historyBeforeId && historyAfterId && historyBeforeId !== historyAfterId) {
         await loadScanDiff(historyBeforeId, historyAfterId);
@@ -268,16 +264,9 @@
     const reqId = ++snapshotsReqId;
     snapshotsLoading = true;
     try {
-      const raw = await ListLocalSnapshots();
+      const report = await fetchLocalSnapshots();
       if (reqId !== snapshotsReqId) return;
-      snapshotsReport = {
-        available: Boolean(raw?.available),
-        unavailableReason: raw?.unavailableReason,
-        detail: raw?.detail,
-        snapshots: Array.isArray(raw?.snapshots) ? (raw.snapshots as SnapshotReport["snapshots"]) : [],
-        guidedThinCommand: raw?.guidedThinCommand ?? "",
-        checkedAtUnix: raw?.checkedAtUnix ?? 0
-      };
+      snapshotsReport = report;
     } catch (err) {
       if (reqId !== snapshotsReqId) return;
       snapshotsReport = {
@@ -313,31 +302,18 @@
     if (exportingReport || scan.isScanning || !canExport) return;
     exportingReport = true;
     try {
-      const payload = {
+      const result = await exportReport({
         format,
         locale: resolvedLocale,
-        volume: volumeInfo ?? {
-          path: homeDir || "/",
-          totalBytes: 0,
-          usedBytes: 0,
-          availableBytes: 0
-        },
+        volume: volumeInfo,
+        homeDir,
         overview: scan.overviewObservations,
         dumps: scan.dumpsObservations,
-        drillPath:
-          scan.drillStack.length > 0 ? scan.drillStack[scan.drillStack.length - 1] : "",
-        drillItems: scan.drillStack.length > 0 ? scan.inspectObservations : [],
-        snapshots: snapshotsReport ?? {
-          available: false,
-          unavailableReason: "",
-          snapshots: [],
-          guidedThinCommand: "",
-          checkedAtUnix: 0
-        },
-        quarantineCount: quarantineEntries.filter((entry) => entry.status === "staged").length,
-        quarantineBytes: stagedQuarantineBytes
-      };
-      const result = await ExportDiagnosticReport(wailsReport.ExportRequest.createFrom(payload));
+        drillStack: scan.drillStack,
+        inspectObservations: scan.inspectObservations,
+        snapshots: snapshotsReport,
+        quarantineEntries
+      });
       if (result?.cancelled) {
         return;
       }
@@ -354,9 +330,9 @@
 
   async function loadSettings() {
     try {
-      const loaded = await GetSettings();
+      const loaded = await fetchSettings();
       if (loaded) {
-        settings = loaded as unknown as Settings;
+        settings = loaded;
         includeLargeFiles = loaded.includeLargeFilesByDefault;
         minFileMiB = loaded.largeFileMiB || 100;
       }
@@ -369,8 +345,8 @@
     savingSettings = true;
     settingsError = null;
     try {
-      const saved = await SaveSettings(wailsConfig.Settings.createFrom(next));
-      settings = saved as unknown as Settings;
+      const saved = await persistSettings(next);
+      settings = saved;
       previewLanguage = null;
       includeLargeFiles = saved.includeLargeFilesByDefault;
       minFileMiB = saved.largeFileMiB || 100;
@@ -393,8 +369,8 @@
     savingSettings = true;
     settingsError = null;
     try {
-      const reset = await ResetSettings();
-      settings = reset as unknown as Settings;
+      const reset = await restoreDefaultSettings();
+      settings = reset;
       previewLanguage = null;
       includeLargeFiles = reset.includeLargeFilesByDefault;
       minFileMiB = reset.largeFileMiB || 100;
@@ -615,21 +591,8 @@
 
   async function handleCopyCommand(command: string) {
     if (!command) return;
-    try {
-      const ok = await ClipboardSetText(command);
-      if (ok) {
-        showToast(t("toast.commandCopied"));
-        return;
-      }
-    } catch {
-      // Fallback to browser clipboard API if Wails runtime clipboard is unavailable.
-    }
-    try {
-      await navigator.clipboard.writeText(command);
-      showToast(t("toast.commandCopied"));
-    } catch {
-      showToast(t("toast.commandCopyFailed"));
-    }
+    const copied = await copyTextToClipboard(command);
+    showToast(t(copied ? "toast.commandCopied" : "toast.commandCopyFailed"));
   }
 
   async function handleRevealInFinder(path: string) {
@@ -684,64 +647,48 @@
     };
     mediaQuery.addEventListener("change", onThemeMediaChange);
 
-    const unsubscribers: Array<() => void> = [];
-    if (typeof window !== "undefined" && (window as unknown as { runtime?: unknown }).runtime) {
-      unsubscribers.push(
-        EventsOn("scan:progress", (ev: ProgressEvent) => {
-          scan = { ...scan, progress: ev };
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("scan:observation", (obs: Observation) => {
-          if (!obs || !obs.path) return;
-          if (!homeDir) {
-            const inferred = inferHomeDirFromObservation(obs);
-            if (inferred) homeDir = inferred;
-          }
-          scan = applyObservationEvent(scan, obs, activeTab);
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("scan:done", (ev: ScanDoneEvent) => {
-          const outcome = applyScanDoneEvent(scan, ev, activeTab);
-          scan = outcome.next;
-          if (outcome.ignored) {
-            return;
-          }
-          if (ev?.error) {
-            showToast(t("toast.scanEndedError", { error: ev.error }));
-          } else if (ev?.cancelled && outcome.wasUserCancelled) {
-            showToast(t("toast.scanStopped"));
-          } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
-            showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
-          }
-          void refreshSnapshots();
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("quarantine:updated", (entries: QuarantineEntry[]) => {
-          quarantineEntries = Array.isArray(entries) ? entries : [];
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("history:updated", (entries: HistoryEntry[]) => {
-          const list = Array.isArray(entries) ? entries : [];
-          applyHistoryEntries(list);
-          if (
-            activeTab === "history" &&
-            historyBeforeId &&
-            historyAfterId &&
-            historyBeforeId !== historyAfterId
-          ) {
-            void loadScanDiff(historyBeforeId, historyAfterId);
-          }
-        })
-      );
-    }
+    const unsubscribeBackend = subscribeBackendEvents({
+      onProgress: (ev) => {
+        scan = { ...scan, progress: ev };
+      },
+      onObservation: (obs) => {
+        if (!obs || !obs.path) return;
+        if (!homeDir) {
+          const inferred = inferHomeDirFromObservation(obs);
+          if (inferred) homeDir = inferred;
+        }
+        scan = applyObservationEvent(scan, obs, activeTab);
+      },
+      onScanDone: (ev) => {
+        const outcome = applyScanDoneEvent(scan, ev, activeTab);
+        scan = outcome.next;
+        if (outcome.ignored) {
+          return;
+        }
+        if (ev?.error) {
+          showToast(t("toast.scanEndedError", { error: ev.error }));
+        } else if (ev?.cancelled && outcome.wasUserCancelled) {
+          showToast(t("toast.scanStopped"));
+        } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
+          showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
+        }
+        void refreshSnapshots();
+      },
+      onQuarantineUpdated: (entries) => {
+        quarantineEntries = entries;
+      },
+      onHistoryUpdated: (entries) => {
+        applyHistoryEntries(entries);
+        if (
+          activeTab === "history" &&
+          historyBeforeId &&
+          historyAfterId &&
+          historyBeforeId !== historyAfterId
+        ) {
+          void loadScanDiff(historyBeforeId, historyAfterId);
+        }
+      }
+    });
 
     void refreshVolumeInfo();
     void refreshQuarantine();
@@ -751,13 +698,7 @@
 
     return () => {
       mediaQuery.removeEventListener("change", onThemeMediaChange);
-      for (const unsub of unsubscribers) {
-        try {
-          unsub();
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
+      unsubscribeBackend();
       if (toastTimer) clearTimeout(toastTimer);
     };
   });

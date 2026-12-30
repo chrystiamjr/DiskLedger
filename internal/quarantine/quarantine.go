@@ -184,19 +184,19 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 			return nil, fmt.Errorf("resolve parent of %s: %w", cleanPath, err)
 		}
 		resolvedTarget := filepath.Clean(filepath.Join(resolvedParent, filepath.Base(cleanPath)))
-		if pathsOverlap(resolvedTarget, resolvedQRoot) || pathsOverlap(resolvedTarget, resolvedStateDir) {
+		if safepath.PathsOverlap(resolvedTarget, resolvedQRoot) || safepath.PathsOverlap(resolvedTarget, resolvedStateDir) {
 			return nil, fmt.Errorf("%w: %s: overlaps quarantine state directory", ErrNotEligible, cleanPath)
 		}
 		if m.homeDir != "" {
 			legacyState := filepath.Join(m.homeDir, ".local", "state", "heap-sweeper")
-			if resolvedLegacy, lerr := resolveNonExistentPath(legacyState); lerr == nil && pathsOverlap(resolvedTarget, resolvedLegacy) {
+			if resolvedLegacy, lerr := safepath.ResolveNonExistent(legacyState); lerr == nil && safepath.PathsOverlap(resolvedTarget, resolvedLegacy) {
 				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
-			} else if pathsOverlap(resolvedTarget, legacyState) {
+			} else if safepath.PathsOverlap(resolvedTarget, legacyState) {
 				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
 			}
 		}
 		for _, prev := range resolvedTargets {
-			if pathsOverlap(resolvedTarget, prev) {
+			if safepath.PathsOverlap(resolvedTarget, prev) {
 				return nil, fmt.Errorf("%w: %s: overlaps another path in the same batch", ErrNotEligible, cleanPath)
 			}
 		}
@@ -212,7 +212,7 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 		if info.IsDir() {
 			kind = "directory"
 		}
-		cls := classify.Path(cleanPath, m.homeDir)
+		cls := classify.PathWithEnvConfig(cleanPath, m.homeDir, stageEnv)
 		allocBytes := computeAllocatedBytes(cleanPath, info)
 
 		candidates = append(candidates, stageCandidate{
@@ -350,7 +350,7 @@ func (m *Manager) Restore(entryID string) (Entry, error) {
 		return Entry{}, fmt.Errorf("%w: quarantined path is a symlink: %s", ErrOutsideQuarantine, entry.QuarantinedPath)
 	}
 
-	if strings.TrimSpace(entry.OriginalPath) == "" || hasParentTraversal(entry.OriginalPath) || !filepath.IsAbs(entry.OriginalPath) {
+	if strings.TrimSpace(entry.OriginalPath) == "" || safepath.HasParentTraversal(entry.OriginalPath) || !filepath.IsAbs(entry.OriginalPath) {
 		return Entry{}, fmt.Errorf("invalid restore destination %q", entry.OriginalPath)
 	}
 	origPath := filepath.Clean(entry.OriginalPath)
@@ -604,7 +604,7 @@ func (m *Manager) validateInsideQuarantine(rawTarget string) (string, string, er
 	if strings.TrimSpace(rawTarget) == "" {
 		return "", "", fmt.Errorf("%w: empty path", ErrOutsideQuarantine)
 	}
-	if hasParentTraversal(rawTarget) {
+	if safepath.HasParentTraversal(rawTarget) {
 		return "", "", fmt.Errorf("%w: path contains '..': %s", ErrOutsideQuarantine, rawTarget)
 	}
 	cleanTarget := filepath.Clean(rawTarget)
@@ -632,7 +632,7 @@ func (m *Manager) validateInsideQuarantine(rawTarget string) (string, string, er
 			return "", "", fmt.Errorf("%w: cannot resolve path %s: %v", ErrOutsideQuarantine, rawTarget, err)
 		}
 		resolvedTarget = filepath.Clean(resolvedTarget)
-		if !isStrictDescendant(resolvedTarget, resolvedRoot) || resolvedTarget == resolvedManifest {
+		if !safepath.IsStrictDescendant(resolvedTarget, resolvedRoot) || resolvedTarget == resolvedManifest {
 			return "", "", fmt.Errorf("%w: %s", ErrOutsideQuarantine, rawTarget)
 		}
 		return resolvedTarget, resolvedRoot, nil
@@ -642,35 +642,19 @@ func (m *Manager) validateInsideQuarantine(rawTarget string) (string, string, er
 
 	// Target does not exist on disk (e.g. StatusMissing). Walk up to the deepest
 	// existing ancestor, resolve symlinks there, and verify strict containment.
-	resolvedMissing, err := resolveNonExistentPath(cleanTarget)
+	resolvedMissing, err := safepath.ResolveNonExistent(cleanTarget)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: cannot resolve ancestor of %s: %v", ErrOutsideQuarantine, rawTarget, err)
 	}
-	if !isStrictDescendant(resolvedMissing, resolvedRoot) || resolvedMissing == resolvedManifest {
+	if !safepath.IsStrictDescendant(resolvedMissing, resolvedRoot) || resolvedMissing == resolvedManifest {
 		return "", "", fmt.Errorf("%w: %s", ErrOutsideQuarantine, rawTarget)
 	}
 	return resolvedMissing, resolvedRoot, nil
 }
 
-func resolveNonExistentPath(cleanTarget string) (string, error) {
-	return safepath.ResolveNonExistent(cleanTarget)
-}
-
-func isStrictDescendant(target, root string) bool {
-	return safepath.IsStrictDescendant(target, root)
-}
-
-func pathsOverlap(a, b string) bool {
-	return safepath.PathsOverlap(a, b)
-}
-
-func hasParentTraversal(rawPath string) bool {
-	return safepath.HasParentTraversal(rawPath)
-}
-
 func removeEmptyBatchDir(batchDir, resolvedRoot string) {
 	cleanBatch := filepath.Clean(batchDir)
-	if !isStrictDescendant(cleanBatch, resolvedRoot) {
+	if !safepath.IsStrictDescendant(cleanBatch, resolvedRoot) {
 		return
 	}
 	_ = os.Remove(cleanBatch)

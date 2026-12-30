@@ -46,7 +46,7 @@ flowchart LR
 - `src/components/QuarantineView.svelte` — Reversible quarantine inventory with restore and explicit two-step purge confirmation.
 - `src/components/HistoryView.svelte` — Local Before-vs-After scan comparison tab showing reclaimed volume space, measured area deltas, and per-path growth/shrink filters.
 - `src/components/SettingsView.svelte` — Persistent preferences editor wired to `GetSettings`, `SaveSettings`, `ResetSettings`, and native macOS `SelectDirectory`.
-- `src/lib/` — Pure, unit-tested modules (`format.ts`, `paths.ts`, `notices.ts`, `scanState.ts`, `historyDiff.ts`, `i18n/`) with `99%+` coverage.
+- `src/lib/` — Pure, unit-tested modules (`format.ts`, `paths.ts`, `notices.ts`, `areaList.ts`, `bridge.ts`, `scanState.ts`, `historyDiff.ts`, `i18n/`) with `99%+` coverage.
 
 ### Validation & Acceptance Tooling
 

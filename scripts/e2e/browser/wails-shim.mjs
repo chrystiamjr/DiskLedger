@@ -73,93 +73,13 @@ export function installWailsShim({ fixture, mode }) {
           : fixture.observations || [];
 
   const GiB = 1024 ** 3;
+  const fixtureHistory = Array.isArray(fixture.history) ? fixture.history : [];
+  const fixtureHistoryDiff = fixture.historyDiff || null;
   let historyScanSeq = 0;
-  let historyEntries = Array.isArray(fixture.history) ? [...fixture.history] : [];
+  // In history-verify mode we start empty and progressively reveal the real Go-generated
+  // before/after snapshots across the two user-triggered scans.
+  let historyEntries = mode === "history-verify" ? [] : [...fixtureHistory];
   const compareCalls = [];
-
-  const historyEntry1 = {
-    id: "scan-1",
-    generatedAt: "2026-12-30T14:10:00Z",
-    volumePath: "~",
-    volumeTotalBytes: 500 * GiB,
-    volumeUsedBytes: 420 * GiB,
-    volumeAvailableBytes: 80 * GiB,
-    overviewCount: 3,
-    dumpsCount: 1,
-    totalMeasuredBytes: 52 * GiB,
-    quarantineCount: 0,
-    quarantineBytes: 0
-  };
-  const historyEntry2 = {
-    id: "scan-2",
-    generatedAt: "2026-12-30T14:42:00Z",
-    volumePath: "~",
-    volumeTotalBytes: 500 * GiB,
-    volumeUsedBytes: 406 * GiB,
-    volumeAvailableBytes: 94 * GiB,
-    overviewCount: 3,
-    dumpsCount: 0,
-    totalMeasuredBytes: 39 * GiB,
-    quarantineCount: 1,
-    quarantineBytes: 2 * GiB
-  };
-  const historyDiff = {
-    before: historyEntry1,
-    after: historyEntry2,
-    volumeAvailableDelta: 14 * GiB,
-    volumeUsedDelta: -14 * GiB,
-    measuredDelta: -13 * GiB,
-    quarantineBytesDelta: 2 * GiB,
-    quarantineCountDelta: 1,
-    grewCount: 1,
-    shrankCount: 1,
-    addedCount: 0,
-    removedCount: 1,
-    unchangedCount: 1,
-    unmeasuredCount: 0,
-    items: [
-      {
-        path: "~/Library/Developer/CoreSimulator",
-        kind: "directory",
-        category: "simulators",
-        source: "overview",
-        status: "shrank",
-        beforeBytes: 28 * GiB,
-        afterBytes: 16 * GiB,
-        deltaBytes: -12 * GiB
-      },
-      {
-        path: "~/Desktop/heap.hprof",
-        kind: "file",
-        category: "possible_dump",
-        source: "dumps",
-        status: "removed",
-        beforeBytes: 2 * GiB,
-        afterBytes: null,
-        deltaBytes: -2 * GiB
-      },
-      {
-        path: "~/.cache/huggingface",
-        kind: "directory",
-        category: "ai_models",
-        source: "overview",
-        status: "grew",
-        beforeBytes: 18 * GiB,
-        afterBytes: 19 * GiB,
-        deltaBytes: 1 * GiB
-      },
-      {
-        path: "~/Library/Caches/pnpm",
-        kind: "directory",
-        category: "cache_location",
-        source: "overview",
-        status: "unchanged",
-        beforeBytes: 4 * GiB,
-        afterBytes: 4 * GiB,
-        deltaBytes: 0
-      }
-    ]
-  };
 
   window.go = {
     bridge: {
@@ -177,7 +97,7 @@ export function installWailsShim({ fixture, mode }) {
         ListScanHistory: async () => historyEntries,
         CompareScans: async (beforeId, afterId) => {
           compareCalls.push({ beforeId, afterId });
-          return historyDiff;
+          return fixtureHistoryDiff;
         },
         ListLocalSnapshots: async () =>
           fixture.snapshots || {
@@ -197,10 +117,11 @@ export function installWailsShim({ fixture, mode }) {
               phase: "done",
               percent: 100
             });
-            if (mode === "history-verify") {
+            if (mode === "history-verify" && fixtureHistory.length >= 2) {
               historyScanSeq += 1;
-              historyEntries =
-                historyScanSeq === 1 ? [historyEntry1] : [historyEntry2, historyEntry1];
+              const beforeEntry = fixtureHistory[1];
+              const afterEntry = fixtureHistory[0];
+              historyEntries = historyScanSeq === 1 ? [beforeEntry] : [afterEntry, beforeEntry];
               emit("history:updated", historyEntries);
             }
             emit("scan:done", {
@@ -246,5 +167,5 @@ export function installWailsShim({ fixture, mode }) {
     }
   };
 
-  return { copiedCommands, compareCalls };
+  return { fixture, copiedCommands, compareCalls };
 }

@@ -60,6 +60,23 @@ func ResolveProcessEnv(homeDir string) EnvConfig {
 	}
 }
 
+// Normalize expands home prefixes and drops non-absolute override paths across all ecosystems.
+func (e EnvConfig) Normalize(homeDir string) EnvConfig {
+	cleanHome := cleanHomePath(homeDir)
+	return EnvConfig{
+		AI:       e.AI.Normalize(cleanHome),
+		Packages: e.Packages.Normalize(cleanHome),
+	}
+}
+
+// ResolveSymlinks canonicalizes any existing symlinked override paths across all ecosystems.
+func (e EnvConfig) ResolveSymlinks() EnvConfig {
+	return EnvConfig{
+		AI:       e.AI.ResolveSymlinks(),
+		Packages: e.Packages.ResolveSymlinks(),
+	}
+}
+
 // Result holds classification metadata, review priority, hint, and optional
 // read-only/copy-only inspection commands for external-tool-managed areas.
 type Result struct {
@@ -96,14 +113,6 @@ var systemPrefixes = []string{
 // Path classifies a filesystem path by safety sensitivity and storage category precedence.
 func Path(path, homeDir string) Result {
 	return PathWithEnvConfig(path, homeDir, ResolveProcessEnv(homeDir))
-}
-
-// PathWithEnv classifies a filesystem path using explicit AI/LLM environment overrides.
-func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
-	return PathWithEnvConfig(path, homeDir, EnvConfig{
-		AI:       aiEnv,
-		Packages: ResolveProcessPackageStoreEnv(homeDir),
-	})
 }
 
 // PathWithEnvConfig classifies a filesystem path in a single pass using unified ecosystem overrides.

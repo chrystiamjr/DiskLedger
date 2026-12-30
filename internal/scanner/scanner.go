@@ -65,12 +65,12 @@ func DefaultMacRoots(homeDir string) []string {
 // RootsForSettings returns the deduplicated list of existing non-symlink (or TCC-protected)
 // directories selected by the enabled presets and CustomRoots in s.
 func RootsForSettings(homeDir string, s config.Settings) []string {
-	return RootsForSettingsWithEnv(homeDir, s, classify.ResolveAIEnv(context.Background(), homeDir, nil))
+	return RootsForSettingsWithEnv(homeDir, s, classify.ResolveEnv(context.Background(), homeDir, nil))
 }
 
 // RootsForSettingsWithEnv returns the deduplicated list of existing non-symlink (or TCC-protected)
-// directories selected by the enabled presets and CustomRoots in s using explicit AI/LLM env overrides.
-func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.AIEnvConfig) []string {
+// directories selected by the enabled presets and CustomRoots in s using unified ecosystem overrides.
+func RootsForSettingsWithEnv(homeDir string, s config.Settings, env classify.EnvConfig) []string {
 	if strings.TrimSpace(homeDir) == "" {
 		if h, err := os.UserHomeDir(); err == nil {
 			homeDir = h
@@ -89,7 +89,7 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 		candidates = append(candidates, classify.ResolveXcodeRoots(cleanHome)...)
 	}
 	if s.Presets.AIModels {
-		for _, aiRoot := range classify.ResolveAIRoots(cleanHome, aiEnv) {
+		for _, aiRoot := range classify.ResolveAIRoots(cleanHome, env.AI) {
 			candidates = append(candidates, aiRoot.Path)
 		}
 	}
@@ -115,8 +115,7 @@ func RootsForSettingsWithEnv(homeDir string, s config.Settings, aiEnv classify.A
 	workspaceSearchRoots = append(workspaceSearchRoots, normalizedCustomRoots...)
 
 	if s.Presets.PackageStores {
-		pkgEnv := classify.ResolveProcessPackageStoreEnv(cleanHome)
-		candidates = append(candidates, classify.ResolvePackageStoreRoots(cleanHome, pkgEnv)...)
+		candidates = append(candidates, classify.ResolvePackageStoreRoots(cleanHome, env.Packages)...)
 		candidates = append(candidates, classify.DiscoverCargoTargets(workspaceSearchRoots, 3, 40)...)
 	}
 	if s.Presets.AgentWorktrees {
@@ -207,25 +206,13 @@ func Overview(
 	budgetCtx, cancelBudget := context.WithTimeout(ctx, opts.Budget)
 	defer cancelBudget()
 
-	type rootJob struct {
-		index int
-		path  string
-	}
-
-	jobs := make(chan rootJob, len(roots))
+	cleanRoots := make([]string, len(roots))
 	for i, r := range roots {
-		jobs <- rootJob{index: i, path: filepath.Clean(r)}
-	}
-	close(jobs)
-
-	results := make([]Observation, len(roots))
-	workers := opts.Workers
-	if workers > len(roots) {
-		workers = len(roots)
+		cleanRoots[i] = filepath.Clean(r)
 	}
 
+	results := make([]Observation, len(cleanRoots))
 	var (
-		wg        sync.WaitGroup
 		cbMu      sync.Mutex
 		completed int
 	)
@@ -240,7 +227,7 @@ func Overview(
 		if onProgress != nil {
 			onProgress(ProgressEvent{
 				Completed:   done,
-				Total:       len(roots),
+				Total:       len(cleanRoots),
 				CurrentPath: obs.Path,
 				ElapsedMs:   time.Since(start).Milliseconds(),
 			})
@@ -249,42 +236,16 @@ func Overview(
 	}
 
 	eval := newEvalScope(opts)
-
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				var obs Observation
-				switch {
-				case ctx.Err() != nil:
-					st, detail := statusBeforeStart(ctx, budgetCtx)
-					obs = eval.buildObservation(job.path, "directory", st, nil, nil, 0, 0, "", detail)
-				case budgetCtx.Err() != nil:
-					obs = eval.buildObservation(
-						job.path,
-						"directory",
-						StatusNotScanned,
-						nil,
-						nil,
-						0,
-						0,
-						"",
-						"Search budget exhausted before measurement.",
-					)
-				default:
-					areaCtx, cancelArea := context.WithTimeout(budgetCtx, opts.Timeout)
-					obs = eval.measureRoot(ctx, budgetCtx, areaCtx, job.path)
-					cancelArea()
-				}
-				obs = applyWorktreeStatus(budgetCtx, obs, opts.WorktreeStatusFn)
-				results[job.index] = obs
-				emit(obs)
-			}
-		}()
-	}
-
-	wg.Wait()
+	runConcurrentDirTasks(ctx, budgetCtx, opts, eval, cleanRoots,
+		func(areaCtx context.Context, rootPath string) Observation {
+			return eval.measureRoot(ctx, budgetCtx, areaCtx, rootPath)
+		},
+		func(index int, obs Observation) {
+			obs = eval.applyWorktreeStatus(budgetCtx, obs)
+			results[index] = obs
+			emit(obs)
+		},
+	)
 
 	if ctx.Err() != nil {
 		return results, ctx.Err()
@@ -452,7 +413,7 @@ func inspectRootWithWalker(
 		total     = len(children)
 	)
 	emit := func(obs Observation) {
-		obs = applyWorktreeStatus(budgetCtx, obs, opts.WorktreeStatusFn)
+		obs = eval.applyWorktreeStatus(budgetCtx, obs)
 		cbMu.Lock()
 		results = append(results, obs)
 		completed++
@@ -547,35 +508,14 @@ func inspectRootWithWalker(
 			dirTasks = append(dirTasks, child.path)
 		case meta.kind == "file":
 			emittedFiles[child.path] = struct{}{}
-			key := devInode{dev: meta.dev, ino: meta.ino}
-			if _, exists := seenFiles[key]; exists {
-				emit(eval.buildObservation(
-					child.path,
-					"file",
-					StatusDuplicateHardlink,
-					nil,
-					ptrInt64(meta.logicalBytes),
-					meta.hardLinks,
-					meta.modTimeUnix,
-					"",
-					"Same device/inode as an already listed file; not additional usage.",
-				))
-			} else {
-				seenFiles[key] = child.path
-				obs := eval.buildObservation(
-					child.path,
-					"file",
-					StatusComplete,
-					ptrInt64(meta.allocatedBytes),
-					ptrInt64(meta.logicalBytes),
-					meta.hardLinks,
-					meta.modTimeUnix,
-					"",
-					"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
-				)
-				obs.PrivateBytes = privatePtr(meta)
-				emit(obs)
-			}
+			emit(eval.buildFileObservation(
+				child.path,
+				meta,
+				seenFiles,
+				"",
+				"Same device/inode as an already listed file; not additional usage.",
+				"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
+			))
 		default:
 			emit(eval.buildObservation(
 				child.path,
@@ -593,52 +533,16 @@ func inspectRootWithWalker(
 
 	// Measure immediate subdirectories concurrently.
 	if len(dirTasks) > 0 {
-		dirChan := make(chan string, len(dirTasks))
-		for _, p := range dirTasks {
-			dirChan <- p
-		}
-		close(dirChan)
-
-		workers := opts.Workers
-		if workers > len(dirTasks) {
-			workers = len(dirTasks)
-		}
-
 		rootDev := rootMeta.dev
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for dirPath := range dirChan {
-					var obs Observation
-					switch {
-					case ctx.Err() != nil:
-						st, detail := statusBeforeStart(ctx, budgetCtx)
-						obs = eval.buildObservation(dirPath, "directory", st, nil, nil, 0, 0, "", detail)
-					case budgetCtx.Err() != nil:
-						obs = eval.buildObservation(
-							dirPath,
-							"directory",
-							StatusNotScanned,
-							nil,
-							nil,
-							0,
-							0,
-							"",
-							"Search budget exhausted before measurement.",
-						)
-					default:
-						areaCtx, cancelArea := context.WithTimeout(budgetCtx, opts.Timeout)
-						res := measureDirWithWalker(ctx, budgetCtx, areaCtx, dirPath, &rootDev, walker)
-						cancelArea()
-						obs = eval.obsFromDirResult(dirPath, res)
-					}
-					emit(obs)
-				}
-			}()
-		}
-		wg.Wait()
+		runConcurrentDirTasks(ctx, budgetCtx, opts, eval, dirTasks,
+			func(areaCtx context.Context, dirPath string) Observation {
+				res := measureDirWithWalker(ctx, budgetCtx, areaCtx, dirPath, &rootDev, walker)
+				return eval.obsFromDirResult(dirPath, res)
+			},
+			func(_ int, obs Observation) {
+				emit(obs)
+			},
+		)
 	}
 
 	// Optional recursive large-file search (same filesystem, no symlinks).
@@ -694,6 +598,7 @@ func scanDumpsWithWalker(
 	}
 
 	now := time.Now()
+	eval := newEvalScope(Options{HomeDir: homeDir})
 	seenPaths := make(map[string]struct{})
 	seenInodes := make(map[devInode]string)
 	var results []Observation
@@ -713,7 +618,7 @@ func scanDumpsWithWalker(
 		// skip arbitrary user-configured symlinks without following them.
 		resolvedRoot := cleanRoot
 		if meta, err := walker.statPath(cleanRoot); err == nil && meta.kind == "symlink" {
-			if isMacOSRootSymlink(cleanRoot) {
+			if safepath.IsMacOSRootSymlink(cleanRoot) {
 				resolvedRoot = "/private" + cleanRoot
 			} else {
 				continue
@@ -790,38 +695,14 @@ func scanDumpsWithWalker(
 
 				seenPaths[entryPath] = struct{}{}
 				app := classify.DetectHprofApp(entryPath, cfg.AppDetection)
-				key := devInode{dev: meta.dev, ino: meta.ino}
-
-				var obs Observation
-				if _, dup := seenInodes[key]; dup {
-					obs = buildObservation(
-						entryPath,
-						"file",
-						StatusDuplicateHardlink,
-						nil,
-						ptrInt64(meta.logicalBytes),
-						meta.hardLinks,
-						meta.modTimeUnix,
-						app,
-						"Same device/inode as an already listed .hprof file; not additional usage.",
-						homeDir,
-					)
-				} else {
-					seenInodes[key] = entryPath
-					obs = buildObservation(
-						entryPath,
-						"file",
-						StatusComplete,
-						ptrInt64(meta.allocatedBytes),
-						ptrInt64(meta.logicalBytes),
-						meta.hardLinks,
-						meta.modTimeUnix,
-						app,
-						"Heap dump metadata snapshot; allocated bytes use 512-byte stat blocks.",
-						homeDir,
-					)
-					obs.PrivateBytes = privatePtr(meta)
-				}
+				obs := eval.buildFileObservation(
+					entryPath,
+					meta,
+					seenInodes,
+					app,
+					"Same device/inode as an already listed .hprof file; not additional usage.",
+					"Heap dump metadata snapshot; allocated bytes use 512-byte stat blocks.",
+				)
 				results = append(results, obs)
 				if onObs != nil {
 					onObs(obs)
@@ -1207,35 +1088,14 @@ func findLargeFilesWithWalker(
 
 			emittedFiles[entryPath] = struct{}{}
 			found++
-			key := devInode{dev: meta.dev, ino: meta.ino}
-			if _, dup := seenFiles[key]; dup {
-				emit(eval.buildObservation(
-					entryPath,
-					"file",
-					StatusDuplicateHardlink,
-					nil,
-					ptrInt64(meta.logicalBytes),
-					meta.hardLinks,
-					meta.modTimeUnix,
-					"",
-					"Same device/inode as an already listed file; not additional usage.",
-				))
-			} else {
-				seenFiles[key] = entryPath
-				obs := eval.buildObservation(
-					entryPath,
-					"file",
-					StatusComplete,
-					ptrInt64(meta.allocatedBytes),
-					ptrInt64(meta.logicalBytes),
-					meta.hardLinks,
-					meta.modTimeUnix,
-					"",
-					"Large file metadata snapshot; allocated bytes use 512-byte stat blocks.",
-				)
-				obs.PrivateBytes = privatePtr(meta)
-				emit(obs)
-			}
+			emit(eval.buildFileObservation(
+				entryPath,
+				meta,
+				seenFiles,
+				"",
+				"Same device/inode as an already listed file; not additional usage.",
+				"Large file metadata snapshot; allocated bytes use 512-byte stat blocks.",
+			))
 		}
 
 		for i := len(subDirs) - 1; i >= 0; i-- {
@@ -1244,25 +1104,126 @@ func findLargeFilesWithWalker(
 	}
 }
 
+func runConcurrentDirTasks(
+	parentCtx, budgetCtx context.Context,
+	opts Options,
+	eval evalScope,
+	paths []string,
+	measure func(areaCtx context.Context, path string) Observation,
+	onResult func(index int, obs Observation),
+) {
+	if len(paths) == 0 {
+		return
+	}
+	type dirJob struct {
+		index int
+		path  string
+	}
+	jobs := make(chan dirJob, len(paths))
+	for i, p := range paths {
+		jobs <- dirJob{index: i, path: p}
+	}
+	close(jobs)
+
+	workers := opts.Workers
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				var obs Observation
+				switch {
+				case parentCtx.Err() != nil:
+					st, detail := statusBeforeStart(parentCtx, budgetCtx)
+					obs = eval.buildObservation(job.path, "directory", st, nil, nil, 0, 0, "", detail)
+				case budgetCtx.Err() != nil:
+					obs = eval.buildObservation(
+						job.path,
+						"directory",
+						StatusNotScanned,
+						nil,
+						nil,
+						0,
+						0,
+						"",
+						"Search budget exhausted before measurement.",
+					)
+				default:
+					areaCtx, cancelArea := context.WithTimeout(budgetCtx, opts.Timeout)
+					obs = measure(areaCtx, job.path)
+					cancelArea()
+				}
+				onResult(job.index, obs)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 type evalScope struct {
-	homeDir string
-	env     classify.EnvConfig
+	homeDir          string
+	env              classify.EnvConfig
+	worktreeStatusFn classify.WorktreeStatusFunc
 }
 
 func newEvalScope(opts Options) evalScope {
 	var env classify.EnvConfig
-	switch {
-	case opts.Env != nil:
+	if opts.Env != nil {
 		env = *opts.Env
-	case opts.AIEnv != nil:
-		env = classify.EnvConfig{
-			AI:       *opts.AIEnv,
-			Packages: classify.ResolveProcessPackageStoreEnv(opts.HomeDir),
-		}
-	default:
+	} else {
 		env = classify.ResolveProcessEnv(opts.HomeDir)
 	}
-	return evalScope{homeDir: opts.HomeDir, env: env}
+	return evalScope{
+		homeDir:          opts.HomeDir,
+		env:              env,
+		worktreeStatusFn: opts.WorktreeStatusFn,
+	}
+}
+
+func (e evalScope) buildFileObservation(
+	path string,
+	meta fileStat,
+	seen map[devInode]string,
+	app string,
+	dupDetail string,
+	completeDetail string,
+) Observation {
+	key := devInode{dev: meta.dev, ino: meta.ino}
+	if _, dup := seen[key]; dup {
+		return e.buildObservation(
+			path,
+			"file",
+			StatusDuplicateHardlink,
+			nil,
+			ptrInt64(meta.logicalBytes),
+			meta.hardLinks,
+			meta.modTimeUnix,
+			app,
+			dupDetail,
+		)
+	}
+	seen[key] = path
+	obs := e.buildObservation(
+		path,
+		"file",
+		StatusComplete,
+		ptrInt64(meta.allocatedBytes),
+		ptrInt64(meta.logicalBytes),
+		meta.hardLinks,
+		meta.modTimeUnix,
+		app,
+		completeDetail,
+	)
+	obs.PrivateBytes = privatePtr(meta)
+	return obs
 }
 
 func (e evalScope) buildObservation(
@@ -1324,29 +1285,7 @@ func (e evalScope) buildObservation(
 	}
 }
 
-func buildObservation(
-	path string,
-	kind string,
-	status Status,
-	allocatedBytes *int64,
-	logicalBytes *int64,
-	hardLinks int,
-	modTimeUnix int64,
-	app string,
-	detail string,
-	homeDir string,
-) Observation {
-	return evalScope{
-		homeDir: homeDir,
-		env:     classify.ResolveProcessEnv(homeDir),
-	}.buildObservation(path, kind, status, allocatedBytes, logicalBytes, hardLinks, modTimeUnix, app, detail)
-}
-
-func applyWorktreeStatus(
-	ctx context.Context,
-	obs Observation,
-	statusFn classify.WorktreeStatusFunc,
-) Observation {
+func (e evalScope) applyWorktreeStatus(ctx context.Context, obs Observation) Observation {
 	if obs.Kind != "directory" ||
 		obs.Status == StatusPermissionDenied ||
 		obs.Status == StatusSkippedSymlink ||
@@ -1356,6 +1295,7 @@ func applyWorktreeStatus(
 	if !classify.IsGitWorktreeDir(obs.Path) {
 		return obs
 	}
+	statusFn := e.worktreeStatusFn
 	if statusFn == nil {
 		statusFn = classify.DefaultCheckWorktreeStatus
 	}
@@ -1429,10 +1369,6 @@ func markMissingObservation(obs *Observation) {
 	if obs.ActionMode == policy.ModeQuarantine {
 		obs.ActionMode = policy.ModeReadOnly
 	}
-}
-
-func isMacOSRootSymlink(path string) bool {
-	return safepath.IsMacOSRootSymlink(path)
 }
 
 func extractFileStat(info os.FileInfo) fileStat {

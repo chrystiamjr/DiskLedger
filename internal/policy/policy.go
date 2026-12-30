@@ -27,8 +27,8 @@ type Decision struct {
 	Reason            string     `json:"reason"`
 	GuidedCommand     string     `json:"guidedCommand"`
 	GuidedCommands    []string   `json:"guidedCommands,omitempty"`
-	CriticalProtected bool       `json:"criticalProtected,omitempty"`
-	IsVirtualDisk     bool       `json:"isVirtualDisk,omitempty"`
+	CriticalProtected bool       `json:"criticalProtected"`
+	IsVirtualDisk     bool       `json:"isVirtualDisk"`
 	NoticeKey         string     `json:"noticeKey,omitempty"`
 	NoticeSeverity    string     `json:"noticeSeverity,omitempty"`
 }
@@ -64,14 +64,6 @@ var protectedTopLevelHomeDirs = []string{
 // GuidedCommand and GuidedCommands are propagated strictly when Mode == ModeGuided.
 func Evaluate(path, kind, homeDir string) Decision {
 	return EvaluateWithEnvConfig(path, kind, homeDir, classify.ResolveProcessEnv(homeDir))
-}
-
-// EvaluateWithEnv performs a fast metadata/path-only safety check using explicit AI/LLM env overrides.
-func EvaluateWithEnv(path, kind, homeDir string, aiEnv classify.AIEnvConfig) Decision {
-	return EvaluateWithEnvConfig(path, kind, homeDir, classify.EnvConfig{
-		AI:       aiEnv,
-		Packages: classify.ResolveProcessPackageStoreEnv(homeDir),
-	})
 }
 
 // EvaluateWithEnvConfig performs a single-pass metadata/path safety check using unified ecosystem overrides.
@@ -163,12 +155,12 @@ func EvaluateClassified(path, kind, homeDir string, cls classify.Result) Decisio
 	}
 
 	// System /Library (excluding /Library/Developer/CoreSimulator handled above) is read-only.
-	if hasPrefixDir(cleanPath, "/Library") {
+	if safepath.HasPrefixDir(cleanPath, "/Library") {
 		return denyReadOnly("system /Library path is protected")
 	}
 
 	// Applications are guided-only.
-	if hasPrefixDir(cleanPath, "/Applications") || cls.Category == classify.Applications {
+	if safepath.HasPrefixDir(cleanPath, "/Applications") || cls.Category == classify.Applications {
 		return denyGuided("applications must be managed outside quarantine", "open /Applications")
 	}
 
@@ -194,14 +186,6 @@ func EvaluateForStage(path, homeDir string) (Decision, error) {
 	return EvaluateForStageWithEnvConfig(path, homeDir, classify.ResolveEnv(context.Background(), homeDir, nil))
 }
 
-// EvaluateForStageWithEnv performs filesystem-verified safety checks using explicit AI/LLM env overrides.
-func EvaluateForStageWithEnv(path, homeDir string, aiEnv classify.AIEnvConfig) (Decision, error) {
-	return EvaluateForStageWithEnvConfig(path, homeDir, classify.EnvConfig{
-		AI:       aiEnv,
-		Packages: classify.ResolveProcessPackageStoreEnv(homeDir),
-	})
-}
-
 // EvaluateForStageWithEnvConfig performs filesystem-verified safety checks using unified ecosystem overrides.
 func EvaluateForStageWithEnvConfig(path, homeDir string, env classify.EnvConfig) (Decision, error) {
 	cleanPath, cleanHome, deny := normalizeAndValidate(path, homeDir)
@@ -223,7 +207,7 @@ func EvaluateForStageWithEnvConfig(path, homeDir string, env classify.EnvConfig)
 
 	// Detect any symlinked ancestor without following the target itself.
 	parentDir := filepath.Dir(cleanPath)
-	hasSymAncestor, err := hasSymlinkedAncestor(parentDir)
+	hasSymAncestor, err := safepath.HasSymlinkedAncestor(parentDir)
 	if err != nil {
 		return denyReadOnly(fmt.Sprintf("cannot verify ancestor directories: %v", err)), err
 	}
@@ -244,7 +228,7 @@ func EvaluateForStageWithEnvConfig(path, homeDir string, env classify.EnvConfig)
 		}
 	}
 
-	resolvedEnv := resolveEnvSymlinks(env)
+	resolvedEnv := env.ResolveSymlinks()
 
 	kind := "file"
 	if info.IsDir() {
@@ -484,47 +468,12 @@ func denyAIModel(match classify.AIMatch, cls classify.Result) Decision {
 	}
 }
 
-func resolveEnvSymlinks(env classify.EnvConfig) classify.EnvConfig {
-	resolve := func(p string) string {
-		if p == "" {
-			return ""
-		}
-		if resolved, err := filepath.EvalSymlinks(p); err == nil {
-			return resolved
-		}
-		return p
-	}
-	return classify.EnvConfig{
-		AI: classify.AIEnvConfig{
-			OllamaModels:          resolve(env.AI.OllamaModels),
-			OllamaLaunchctlModels: resolve(env.AI.OllamaLaunchctlModels),
-			HFHubCache:            resolve(env.AI.HFHubCache),
-			HFHome:                resolve(env.AI.HFHome),
-			XDGCacheHome:          resolve(env.AI.XDGCacheHome),
-			TorchHome:             resolve(env.AI.TorchHome),
-		},
-		Packages: classify.PackageStoreEnvConfig{
-			UVCacheDir:             resolve(env.Packages.UVCacheDir),
-			PnpmStoreDir:           resolve(env.Packages.PnpmStoreDir),
-			BunCacheDir:            resolve(env.Packages.BunCacheDir),
-			CargoHome:              resolve(env.Packages.CargoHome),
-			GoCache:                resolve(env.Packages.GoCache),
-			GoModCache:             resolve(env.Packages.GoModCache),
-			GoPath:                 resolve(env.Packages.GoPath),
-			PlaywrightBrowsersPath: resolve(env.Packages.PlaywrightBrowsersPath),
-			HomebrewCache:          resolve(env.Packages.HomebrewCache),
-			XDGCacheHome:           resolve(env.Packages.XDGCacheHome),
-			XDGDataHome:            resolve(env.Packages.XDGDataHome),
-		},
-	}
-}
-
 func normalizeAndValidate(path, homeDir string) (string, string, *Decision) {
 	if strings.TrimSpace(path) == "" {
 		d := denyReadOnly("path is empty")
 		return "", "", &d
 	}
-	if hasParentTraversal(path) {
+	if safepath.HasParentTraversal(path) {
 		d := denyReadOnly("path contains parent directory traversal (..)")
 		return "", "", &d
 	}
@@ -540,10 +489,6 @@ func normalizeAndValidate(path, homeDir string) (string, string, *Decision) {
 		cleanHome = filepath.Clean(homeDir)
 	}
 	return cleanPath, cleanHome, nil
-}
-
-func hasParentTraversal(rawPath string) bool {
-	return safepath.HasParentTraversal(rawPath)
 }
 
 func pathSegments(cleanPath string) []string {
@@ -584,13 +529,9 @@ func hasBackupMarker(segments []string) bool {
 	return false
 }
 
-func hasPrefixDir(cleanPath, dir string) bool {
-	return safepath.HasPrefixDir(cleanPath, dir)
-}
-
 func matchesAnyPrefixDir(cleanPath string, dirs []string) bool {
 	for _, dir := range dirs {
-		if hasPrefixDir(cleanPath, dir) {
+		if safepath.HasPrefixDir(cleanPath, dir) {
 			return true
 		}
 	}
@@ -615,10 +556,6 @@ func isProtectedTopLevelRoot(cleanPath, cleanHome string) bool {
 		}
 	}
 	return false
-}
-
-func hasSymlinkedAncestor(dir string) (bool, error) {
-	return safepath.HasSymlinkedAncestor(dir)
 }
 
 type walkItem struct {

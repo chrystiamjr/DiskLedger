@@ -332,8 +332,8 @@ export namespace scanner {
 	    reviewPriority: number;
 	    actionMode: string;
 	    eligible: boolean;
-	    criticalProtected?: boolean;
-	    isVirtualDisk?: boolean;
+	    criticalProtected: boolean;
+	    isVirtualDisk: boolean;
 	    noticeKey?: string;
 	    noticeSeverity?: string;
 	    hint: string;

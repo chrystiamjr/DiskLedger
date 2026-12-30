@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { summarizeStagedQuarantine } from "../lib/areaList";
   import {
     formatBinaryBytes,
     formatCategoryLabel,
@@ -41,10 +42,7 @@
 
   let purgeModalOpen = $state(false);
 
-  let stagedEntries = $derived(entries.filter((e) => e.status === "staged"));
-  let retainedBytes = $derived(
-    stagedEntries.reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
-  );
+  let retainedBytes = $derived(summarizeStagedQuarantine(entries).bytes);
   let allIds = $derived(entries.map((entry) => entry.id));
 
   async function confirmPurge() {
