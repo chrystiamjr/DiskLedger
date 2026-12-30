@@ -309,6 +309,15 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	xcodeDerivedProj := filepath.Join(home, "Library", "Developer", "Xcode", "DerivedData", "DemoApp-abc", "build.o")
 	coreSimDevice := filepath.Join(home, "Library", "Developer", "CoreSimulator", "Devices", "sim-1", "device.plist")
 
+	// Synthetic modern package stores and coding-agent git worktrees for ENV-54.
+	bunCacheDir := filepath.Join(home, ".bun", "install", "cache")
+	uvCacheDir := filepath.Join(home, "Library", "Caches", "uv")
+	pnpmStoreDir := filepath.Join(home, "Library", "pnpm", "store")
+	brewCacheDir := filepath.Join(home, "Library", "Caches", "Homebrew")
+	rustTargetDir := filepath.Join(home, "Workspace", "demo-crate", "target")
+	cleanWorktreeDir := filepath.Join(home, ".codex", "worktrees", "id1", "repo-clean")
+	dirtyWorktreeDir := filepath.Join(home, "Workspace", "repo", ".claude", "worktrees", "wt-dirty")
+
 	for _, dir := range []string{
 		filepath.Dir(dockerRaw),
 		gitDir,
@@ -323,8 +332,43 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		filepath.Dir(colimaDiffDisk),
 		filepath.Dir(xcodeDerivedProj),
 		filepath.Dir(coreSimDevice),
+		bunCacheDir,
+		uvCacheDir,
+		pnpmStoreDir,
+		brewCacheDir,
+		rustTargetDir,
+		cleanWorktreeDir,
+		dirtyWorktreeDir,
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return scenarioReport{}, err
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(bunCacheDir, "pkg.tgz"),
+		filepath.Join(uvCacheDir, "wheel.whl"),
+		filepath.Join(pnpmStoreDir, "pkg.bin"),
+		filepath.Join(brewCacheDir, "bottle.tar.gz"),
+		filepath.Join(rustTargetDir, "artifact.rlib"),
+		filepath.Join(cleanWorktreeDir, "main.go"),
+		filepath.Join(dirtyWorktreeDir, "wip.go"),
+	} {
+		if err := os.WriteFile(f, make([]byte, 16*1024), 0o644); err != nil {
+			return scenarioReport{}, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "Workspace", "demo-crate", "Cargo.toml"), []byte("[package]\nname=\"demo\"\n"), 0o644); err != nil {
+		return scenarioReport{}, err
+	}
+	for _, wt := range []string{cleanWorktreeDir, dirtyWorktreeDir} {
+		if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /tmp/repo/.git/worktrees/e2e\n"), 0o644); err != nil {
+			return scenarioReport{}, err
+		}
+	}
+	// Backdate bunCacheDir and cleanWorktreeDir by 45 days so the E2E age filter (>= 30d) can verify filtering.
+	oldTime := time.Now().Add(-45 * 24 * time.Hour)
+	for _, aged := range []string{bunCacheDir, cleanWorktreeDir, dirtyWorktreeDir} {
+		if err := os.Chtimes(aged, oldTime, oldTime); err != nil {
 			return scenarioReport{}, err
 		}
 	}
@@ -402,6 +446,9 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	_, orbMountErr := app.StageToQuarantine([]string{orbMountDir})
 	_, colimaErr := app.StageToQuarantine([]string{colimaDiffDisk})
 	_, derivedErr := app.StageToQuarantine([]string{filepath.Dir(xcodeDerivedProj)})
+	_, bunErr := app.StageToQuarantine([]string{bunCacheDir})
+	_, dirtyWTErr := app.StageToQuarantine([]string{dirtyWorktreeDir})
+	_, cleanWTErr := app.StageToQuarantine([]string{cleanWorktreeDir})
 	_, gitErr := app.StageToQuarantine([]string{gitDir})
 	_, symlinkErr := app.StageToQuarantine([]string{symlinkFile})
 	_, hfBlobErr := app.StageToQuarantine([]string{hfBlobFile})
@@ -422,6 +469,15 @@ func runBadPath(outDir string) (scenarioReport, error) {
 	}
 	if !errors.Is(derivedErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Xcode DerivedData, got %v", derivedErr)
+	}
+	if !errors.Is(bunErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Bun cache, got %v", bunErr)
+	}
+	if !errors.Is(dirtyWTErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for dirty worktree, got %v", dirtyWTErr)
+	}
+	if !errors.Is(cleanWTErr, quarantine.ErrNotEligible) {
+		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for clean worktree, got %v", cleanWTErr)
 	}
 	if !errors.Is(gitErr, quarantine.ErrNotEligible) {
 		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for .git, got %v", gitErr)
@@ -543,6 +599,64 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		return scenarioReport{}, fmt.Errorf("missing expected OrbStack observations: mount=%v sparse=%v", foundOrbMountZero, foundOrbSparse)
 	}
 
+	// Verify full scan discovers ENV-54 modern package stores + clean/dirty agent worktrees safely.
+	pkgEm := newCaptureEmitter()
+	pkgApp := bridge.NewAppWithOptions(bridge.Options{
+		HomeDir:      home,
+		StateDir:     stateDir,
+		SettingsPath: settingsPath,
+		VolumePath:   home,
+		Emitter:      pkgEm,
+		WorktreeStatusFn: func(_ context.Context, dir string) classify.WorktreeState {
+			if dir == cleanWorktreeDir {
+				return classify.WorktreeClean
+			}
+			if dir == dirtyWorktreeDir {
+				return classify.WorktreeDirty
+			}
+			return classify.WorktreeUnknown
+		},
+	})
+	pkgSettings := config.DefaultSettings(home)
+	pkgSettings.Presets = config.PresetToggles{PackageStores: true, AgentWorktrees: true}
+	if _, err := pkgApp.SaveSettings(pkgSettings); err != nil {
+		return scenarioReport{}, err
+	}
+	if err := pkgApp.StartFullScan(); err != nil {
+		return scenarioReport{}, err
+	}
+	pkgDone, err := pkgEm.waitDone(15 * time.Second)
+	if err != nil || pkgDone.Error != "" || pkgDone.Cancelled {
+		return scenarioReport{}, fmt.Errorf("package stores/worktrees scan failed: done=%+v err=%v", pkgDone, err)
+	}
+	pkgObservations := pkgEm.snapshotObservations()
+	foundDirtyWT := false
+	foundCleanWT := false
+	foundBun := false
+	for _, obs := range pkgObservations {
+		if obs.Eligible {
+			return scenarioReport{}, fmt.Errorf("ENV-54 observation unexpectedly eligible: %+v", obs)
+		}
+		if obs.HintKey == "hint.pkg_bun" {
+			foundBun = true
+		}
+		if obs.HintKey == "hint.worktree_dirty" {
+			if obs.ActionMode != policy.ModeReadOnly || len(obs.GuidedCommands) != 0 {
+				return scenarioReport{}, fmt.Errorf("dirty worktree violated fail-closed guardrail: %+v", obs)
+			}
+			foundDirtyWT = true
+		}
+		if obs.HintKey == "hint.worktree_clean" {
+			if obs.ActionMode != policy.ModeGuided || len(obs.GuidedCommands) == 0 {
+				return scenarioReport{}, fmt.Errorf("clean worktree missing guided commands: %+v", obs)
+			}
+			foundCleanWT = true
+		}
+	}
+	if !foundBun || !foundDirtyWT || !foundCleanWT {
+		return scenarioReport{}, fmt.Errorf("missing ENV-54 observations: bun=%v dirty=%v clean=%v", foundBun, foundDirtyWT, foundCleanWT)
+	}
+
 	// Stage eligible file, recreate original path with new content, and verify Restore refuses overwrite.
 	staged, err := app.StageToQuarantine([]string{eligibleFile})
 	if err != nil || len(staged) != 1 {
@@ -590,6 +704,7 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		"observations":        observations,
 		"aiObservations":      aiObservations,
 		"runtimeObservations": runtimeObservations,
+		"pkgObservations":     pkgObservations,
 		"hfDrillPath":         hfHubDir,
 		"hfDrillObservations": hfDrillObservations,
 		"quarantine":          remaining,
@@ -601,6 +716,8 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		"orbstack_data_intact":      fileExists(orbDataImg),
 		"colima_diffdisk_intact":    fileExists(colimaDiffDisk),
 		"xcode_derived_intact":      fileExists(xcodeDerivedProj),
+		"bun_cache_intact":          fileExists(bunCacheDir),
+		"dirty_worktree_intact":     fileExists(dirtyWorktreeDir),
 		"git_dir_intact":            fileExists(filepath.Join(gitDir, "HEAD")),
 		"symlink_intact":            fileExists(symlinkFile),
 		"hf_blob_intact":            fileExists(hfBlobFile),
@@ -621,12 +738,16 @@ func runBadPath(outDir string) (scenarioReport, error) {
 			"orbstack_mount_rejected":     errors.Is(orbMountErr, quarantine.ErrNotEligible),
 			"colima_diffdisk_rejected":    errors.Is(colimaErr, quarantine.ErrNotEligible),
 			"xcode_derived_rejected":      errors.Is(derivedErr, quarantine.ErrNotEligible),
+			"bun_cache_rejected":          errors.Is(bunErr, quarantine.ErrNotEligible),
+			"dirty_worktree_rejected":     errors.Is(dirtyWTErr, quarantine.ErrNotEligible),
+			"clean_worktree_rejected":     errors.Is(cleanWTErr, quarantine.ErrNotEligible),
 			"git_rejected":                errors.Is(gitErr, quarantine.ErrNotEligible),
 			"symlink_rejected":            errors.Is(symlinkErr, quarantine.ErrNotEligible),
 			"hf_hub_partial_rejected":     errors.Is(hfBlobErr, quarantine.ErrNotEligible) && errors.Is(hfModelErr, quarantine.ErrNotEligible),
 			"hf_hub_parent_rejected":      errors.Is(dotCacheErr, quarantine.ErrNotEligible),
 			"ai_radar_observations":       len(aiObservations),
 			"runtime_guided_observations": len(runtimeObservations),
+			"pkg_worktree_observations":   len(pkgObservations),
 			"restore_collision_rejected":  errors.Is(collisionErr, quarantine.ErrDestinationExists),
 		},
 	}

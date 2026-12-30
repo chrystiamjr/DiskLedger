@@ -77,6 +77,8 @@
       p.docker,
       p.simulators,
       p.aiModels,
+      p.packageStores,
+      p.agentWorktrees,
       p.applications,
       p.buildCaches,
       p.userCaches,

@@ -4,6 +4,8 @@ export namespace config {
 	    docker: boolean;
 	    simulators: boolean;
 	    aiModels: boolean;
+	    packageStores: boolean;
+	    agentWorktrees: boolean;
 	    applications: boolean;
 	    buildCaches: boolean;
 	    userCaches: boolean;
@@ -19,6 +21,8 @@ export namespace config {
 	        this.docker = source["docker"];
 	        this.simulators = source["simulators"];
 	        this.aiModels = source["aiModels"];
+	        this.packageStores = source["packageStores"];
+	        this.agentWorktrees = source["agentWorktrees"];
 	        this.applications = source["applications"];
 	        this.buildCaches = source["buildCaches"];
 	        this.userCaches = source["userCaches"];

@@ -282,3 +282,87 @@ func TestContainerRuntimesSparseLogicalVsAllocatedAndOrbStackMount(t *testing.T)
 		}
 	}
 }
+
+func TestPackageStoresAndAgentWorktreesOverviewGuardrails(t *testing.T) {
+	home := t.TempDir()
+
+	uvDir := filepath.Join(home, "Library", "Caches", "uv")
+	pnpmDir := filepath.Join(home, "Library", "pnpm", "store")
+	bunDir := filepath.Join(home, ".bun", "install", "cache")
+	cargoReg := filepath.Join(home, ".cargo", "registry")
+	rustTarget := filepath.Join(home, "Workspace", "my-crate", "target")
+	goCache := filepath.Join(home, "Library", "Caches", "go-build")
+	goMod := filepath.Join(home, "go", "pkg", "mod")
+	pwDir := filepath.Join(home, "Library", "Caches", "ms-playwright")
+	brewDir := filepath.Join(home, "Library", "Caches", "Homebrew")
+	cleanWT := filepath.Join(home, ".codex", "worktrees", "id1", "repo-clean")
+	dirtyWT := filepath.Join(home, "Workspace", "app", ".claude", "worktrees", "wt-dirty")
+
+	for _, dir := range []string{uvDir, pnpmDir, bunDir, cargoReg, rustTarget, goCache, goMod, pwDir, brewDir, cleanWT, dirtyWT} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "entry.dat"), make([]byte, 8192), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "Workspace", "my-crate", "Cargo.toml"), []byte("[package]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Mark linked git worktree files (regular .git file referencing /worktrees/).
+	for _, wt := range []string{cleanWT, dirtyWT} {
+		if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /tmp/repo/.git/worktrees/sample\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := config.DefaultSettings(home)
+	s.Presets = config.PresetToggles{PackageStores: true, AgentWorktrees: true}
+	roots := RootsForSettingsWithEnv(home, s, classify.AIEnvConfig{})
+
+	rootSet := make(map[string]bool, len(roots))
+	for _, r := range roots {
+		rootSet[r] = true
+	}
+	expectedRoots := []string{uvDir, pnpmDir, bunDir, cargoReg, rustTarget, goCache, goMod, pwDir, brewDir, cleanWT, dirtyWT}
+	for _, want := range expectedRoots {
+		if !rootSet[want] {
+			t.Fatalf("expected root %q in %v", want, roots)
+		}
+	}
+
+	wtStub := func(_ context.Context, dir string) classify.WorktreeState {
+		if dir == cleanWT {
+			return classify.WorktreeClean
+		}
+		if dir == dirtyWT {
+			return classify.WorktreeDirty
+		}
+		return classify.WorktreeUnknown
+	}
+
+	obs, err := Overview(context.Background(), expectedRoots, Options{
+		HomeDir:          home,
+		WorktreeStatusFn: wtStub,
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("Overview: %v", err)
+	}
+	byPath := make(map[string]Observation, len(obs))
+	for _, item := range obs {
+		byPath[item.Path] = item
+		if item.Eligible {
+			t.Errorf("%q must never be directly eligible for quarantine", item.Path)
+		}
+	}
+
+	if got := byPath[bunDir]; got.ActionMode != policy.ModeGuided || got.HintKey != "hint.pkg_bun" {
+		t.Errorf("bunDir = %+v, want guided hint.pkg_bun", got)
+	}
+	if got := byPath[cleanWT]; got.ActionMode != policy.ModeGuided || got.HintKey != "hint.worktree_clean" || len(got.GuidedCommands) != 3 {
+		t.Errorf("cleanWT = %+v, want guided hint.worktree_clean with 3 commands", got)
+	}
+	if got := byPath[dirtyWT]; got.ActionMode != policy.ModeReadOnly || got.HintKey != "hint.worktree_dirty" || len(got.GuidedCommands) != 0 {
+		t.Errorf("dirtyWT = %+v, want readonly hint.worktree_dirty with zero commands", got)
+	}
+}

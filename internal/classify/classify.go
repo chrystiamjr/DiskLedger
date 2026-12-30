@@ -84,6 +84,8 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	matchedAI := false
 	var guidedMatch GuidedMatch
 	matchedGuided := false
+	var pkgMatch PackageStoreMatch
+	matchedPkg := false
 
 	switch {
 	case hasSegment(cleanPath, ".git"):
@@ -113,6 +115,14 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 		risk = RiskHigh
 		guided = guidedMatch.GuidedCommand
 		guidedList = append([]string(nil), guidedMatch.GuidedCommands...)
+	case func() bool {
+		pkgMatch, matchedPkg = MatchPackageStorePath(cleanPath, cleanHome)
+		return matchedPkg
+	}():
+		cat = pkgMatch.Category
+		risk = pkgMatch.Risk
+		guided = pkgMatch.GuidedCommand
+		guidedList = append([]string(nil), pkgMatch.GuidedCommands...)
 	case hasSegment(cleanPath, "Library/Developer"):
 		cat = DeveloperTools
 	case hasAnySegment(cleanPath, ".npm", ".cache", ".pub-cache", "Library/Caches"):
@@ -149,6 +159,9 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	} else if matchedAI && aiMatch.HintKey != "" {
 		hint = aiMatch.Hint
 		hintKey = aiMatch.HintKey
+	} else if matchedPkg && pkgMatch.HintKey != "" {
+		hint = pkgMatch.Hint
+		hintKey = pkgMatch.HintKey
 	}
 	return Result{
 		Category:       cat,

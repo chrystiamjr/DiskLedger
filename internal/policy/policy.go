@@ -114,6 +114,9 @@ func EvaluateWithEnv(path, kind, homeDir string, aiEnv classify.AIEnvConfig) Dec
 	if aiMatch, ok := classify.MatchAIPathWithEnv(cleanPath, cleanHome, aiEnv); ok || cls.Category == classify.AIModels {
 		return denyAIModel(aiMatch, cls)
 	}
+	if pkgMatch, ok := classify.MatchPackageStorePath(cleanPath, cleanHome); ok {
+		return denyPackageStoreOrWorktree(pkgMatch)
+	}
 
 	// System /Library (excluding /Library/Developer/CoreSimulator handled above) is read-only.
 	if hasPrefixDir(cleanPath, "/Library") {
@@ -263,6 +266,76 @@ func denyContainerOrXcode(gm classify.GuidedMatch) Decision {
 		return denyGuided("Xcode DerivedData is read-only here; inspect and clean via Xcode or copy-only Terminal command", gm.GuidedCommand, gm.GuidedCommands...)
 	default:
 		return denyGuided("tool-managed storage must be managed in its native runtime", gm.GuidedCommand, gm.GuidedCommands...)
+	}
+}
+
+// EvaluateWorktree returns the backend safety authority decision for a git worktree
+// given its verified cleanliness state. Only verified-clean worktrees receive copy-only
+// guided removal commands; dirty or unknown worktrees remain strictly read-only.
+func EvaluateWorktree(path string, state classify.WorktreeState) Decision {
+	match := classify.WorktreeGuidedMatch(path, state)
+	return denyPackageStoreOrWorktree(match)
+}
+
+func denyPackageStoreOrWorktree(match classify.PackageStoreMatch) Decision {
+	if match.IsWorktree {
+		if match.WorktreeState == classify.WorktreeClean {
+			return denyGuided(
+				"git worktree shares repository metadata; inspect and remove via git worktree remove after review",
+				match.GuidedCommand,
+				match.GuidedCommands...,
+			)
+		}
+		if match.WorktreeState == classify.WorktreeDirty {
+			return denyReadOnly("dirty git worktree has uncommitted changes and must not be modified or removed")
+		}
+		return denyReadOnly("git worktree cleanliness could not be verified (fail-closed read-only)")
+	}
+	switch match.Kind {
+	case classify.StoreBun:
+		return denyGuided(
+			"Bun cache must be pruned via bun pm cache prune (--dry-run / --max-age); avoid bun pm cache rm which breaks <cache>/links/",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StorePnpm:
+		return denyGuided(
+			"pnpm content-addressable store must be pruned via pnpm store prune to preserve hardlinks",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StoreUV:
+		return denyGuided(
+			"uv package cache must be pruned via uv cache prune",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StoreCargo, classify.StoreCargoTarget:
+		return denyGuided(
+			"Rust Cargo cache/target artifacts must be inspected and cleaned with Cargo CLI",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StoreGoCache, classify.StoreGoModCache:
+		return denyGuided(
+			"Go build/module caches must be inspected and cleaned with go clean",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StorePlaywright:
+		return denyGuided(
+			"Playwright browser cache (ms-playwright) must be managed via Playwright CLI",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	case classify.StoreHomebrew:
+		return denyGuided(
+			"Homebrew download cache must be cleaned via brew cleanup",
+			match.GuidedCommand,
+			match.GuidedCommands...,
+		)
+	default:
+		return denyGuided("modern package store must be cleaned via its native CLI", match.GuidedCommand, match.GuidedCommands...)
 	}
 }
 
@@ -566,6 +639,10 @@ func matchProtectedDescendant(name, fullPath, homeDir string, aiEnv classify.AIE
 		}
 		if aiMatch, ok := classify.MatchAIPathWithEnv(fullPath, homeDir, aiEnv); ok {
 			d := denyAIModel(aiMatch, classify.Result{})
+			return &d
+		}
+		if pkgMatch, ok := classify.MatchPackageStorePath(fullPath, homeDir); ok {
+			d := denyPackageStoreOrWorktree(pkgMatch)
 			return &d
 		}
 		return nil

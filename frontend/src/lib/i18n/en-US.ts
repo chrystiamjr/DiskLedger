@@ -56,6 +56,12 @@ export const enUS = {
     "{done}/{total} areas completed · occupied space is not additive and does not guarantee recovery",
   "list.showHiddenSmall": "+{count} < {mib} MiB",
   "list.hideSmall": "hide < {mib} MiB",
+  "list.ageFilterAria": "Filter by minimum modification age",
+  "list.ageAll": "Any age",
+  "list.ageDays": "≥ {days}d old",
+  "list.allNewerThanAgeTitle": "All {count} item(s) were modified within the last {days} days.",
+  "list.allNewerThanAgeSub": "Lower the age filter or clear it to view recently modified areas.",
+  "list.clearAgeFilter": "Show any age",
   "list.legendAria": "Understand bar colors and risk tags",
   "list.legendButton": "Colors",
   "list.legendDialogAria": "Meaning of colors and tags",
@@ -250,6 +256,12 @@ export const enUS = {
   "settings.presetAiModels": "Local AI / LLM models & caches",
   "settings.presetAiModelsDesc":
     "Ollama, Hugging Face, LM Studio, and PyTorch/MLX · read-only / guided mode",
+  "settings.presetPackageStores": "Modern package stores & caches",
+  "settings.presetPackageStoresDesc":
+    "uv, pnpm, bun, Cargo (CARGO_HOME + target/), Go (GOCACHE/GOMODCACHE), Playwright & brew · guided mode",
+  "settings.presetAgentWorktrees": "Coding agent git worktrees",
+  "settings.presetAgentWorktreesDesc":
+    "Claude Code, Codex & Cursor worktrees · dirty worktrees strictly read-only",
   "settings.presetApps": "Applications",
   "settings.presetAppsDesc": "/Applications · guided mode",
   "settings.presetBuildCaches": "Build & package caches",
@@ -405,6 +417,31 @@ export const enUS = {
     "Contains iOS/watchOS/tvOS simulator devices and runtimes managed by Xcode. Removing files manually can leave broken simulator metadata.",
   "warn.xcode_simulators.safe":
     "Inspect and clean unused devices/runtimes with copy-only `xcrun simctl` commands (e.g., `xcrun simctl delete unavailable`).",
+  "warn.bun_cache.title": "Bun package cache — avoid `bun pm cache rm`",
+  "warn.bun_cache.reason":
+    "Running `bun pm cache rm` or deleting files directly breaks `<cache>/links/` used by Bun global links and workspaces.",
+  "warn.bun_cache.safe":
+    "Preview with `bun pm cache prune --dry-run` and prune safely by age with `bun pm cache prune --max-age 30`.",
+  "warn.worktree_dirty.title": "Dirty git worktree — uncommitted changes protected",
+  "warn.worktree_dirty.reason":
+    "Read-only `git status --porcelain` detected uncommitted or untracked changes in this coding-agent worktree. Removal commands and quarantine are blocked.",
+  "warn.worktree_dirty.safe":
+    "Review and commit or stash your changes inside this worktree first.",
+  "warn.worktree_unknown.title": "Git worktree status unverified (fail-closed read-only)",
+  "warn.worktree_unknown.reason":
+    "DiskLedger could not verify whether this git worktree is clean (`git status` unavailable or timed out), so all removal suggestions remain blocked.",
+  "warn.worktree_unknown.safe":
+    "Check `git status` manually in Terminal before any cleanup.",
+  "warn.worktree_clean.title": "Clean coding-agent git worktree",
+  "warn.worktree_clean.reason":
+    "Verified clean via read-only `git status --porcelain`. Direct quarantine is disabled because worktrees share metadata with the main `.git` repository.",
+  "warn.worktree_clean.safe":
+    "Review `git worktree list` and copy `git worktree remove` to detach it cleanly via Git.",
+  "warn.pkg_store.title": "Modern package store — use native dry-run / prune CLI",
+  "warn.pkg_store.reason":
+    "Stores managed by uv, pnpm, Cargo, Go, Playwright, or Homebrew rely on internal hardlinks, indexes, or read-only module trees.",
+  "warn.pkg_store.safe":
+    "Use the copy-only `--dry-run` and native `prune`/`clean` commands below instead of moving files directly.",
   "warn.vm.title": "Virtual disk image — do not delete manually",
   "warn.vm.reason":
     "This file holds the full disk of a virtual machine. Deleting it directly destroys the VM operating system and data.",
@@ -469,6 +506,27 @@ export const enUS = {
   "hint.simulators_runtimes": "Review unused Xcode simulator runtimes via xcrun simctl",
   "hint.xcode_derived_data":
     "Xcode DerivedData build cache; inspect project sizes or clean via copy-only command",
+  "hint.pkg_uv": "uv Python package cache: inspect size and prune unreferenced entries with uv cache prune",
+  "hint.pkg_pnpm":
+    "pnpm global content-addressable store: prune unreferenced packages safely with pnpm store prune",
+  "hint.pkg_bun":
+    "Bun package cache: use bun pm cache prune --dry-run / --max-age; avoid bun pm cache rm (breaks <cache>/links/)",
+  "hint.pkg_cargo": "Rust Cargo cache (CARGO_HOME): inspect registry/git cache sizes before cleaning",
+  "hint.pkg_cargo_target":
+    "Rust Cargo build target/ directory: preview reclaimable artifacts with cargo clean --dry-run",
+  "hint.pkg_go_cache": "Go build cache (GOCACHE): preview cleanup with go clean -n -cache",
+  "hint.pkg_go_modcache":
+    "Go module cache (GOMODCACHE): read-only module tree; preview with go clean -n -modcache",
+  "hint.pkg_playwright":
+    "Playwright browser cache (ms-playwright): inspect installed browser revisions before removing",
+  "hint.pkg_homebrew":
+    "Homebrew download cache: preview removable downloads with brew cleanup --dry-run",
+  "hint.worktree_clean":
+    "Clean git worktree (verified via git status); inspect and remove via copy-only git worktree remove",
+  "hint.worktree_dirty":
+    "Dirty git worktree with uncommitted changes — protected read-only; never remove before committing or stashing",
+  "hint.worktree_unknown":
+    "Git worktree status could not be verified — protected read-only (fail-closed)",
   "hint.cache_artifacts": "Inspect cached packages and builds",
   "hint.developer_tools": "Review SDKs and build artifacts",
   "hint.applications": "Review apps you no longer use",

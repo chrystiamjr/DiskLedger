@@ -69,14 +69,15 @@ type ProgressEvent struct {
 
 // Options configures concurrency, time budgets, and traversal limits.
 type Options struct {
-	Workers          int                   `json:"workers"`
-	Timeout          time.Duration         `json:"timeout"`
-	Budget           time.Duration         `json:"budget"`
-	IncludeFiles     bool                  `json:"includeFiles"`
-	MinFileBytes     int64                 `json:"minFileBytes"`
-	MaxChildren      int                   `json:"maxChildren"`
-	MaxFiles         int                   `json:"maxFiles"`
-	HomeDir          string                `json:"homeDir"`
-	ExcludedPatterns []string              `json:"excludedPatterns,omitempty"`
-	AIEnv            *classify.AIEnvConfig `json:"-"`
+	Workers          int                         `json:"workers"`
+	Timeout          time.Duration               `json:"timeout"`
+	Budget           time.Duration               `json:"budget"`
+	IncludeFiles     bool                        `json:"includeFiles"`
+	MinFileBytes     int64                       `json:"minFileBytes"`
+	MaxChildren      int                         `json:"maxChildren"`
+	MaxFiles         int                         `json:"maxFiles"`
+	HomeDir          string                      `json:"homeDir"`
+	ExcludedPatterns []string                    `json:"excludedPatterns,omitempty"`
+	AIEnv            *classify.AIEnvConfig       `json:"-"`
+	WorktreeStatusFn classify.WorktreeStatusFunc `json:"-"`
 }

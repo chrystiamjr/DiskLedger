@@ -58,6 +58,12 @@ export const ptBR: Record<MessageKey, string> = {
     "{done}/{total} áreas concluídas · espaço ocupado não soma nem garante recuperação",
   "list.showHiddenSmall": "+{count} < {mib} MiB",
   "list.hideSmall": "ocultar < {mib} MiB",
+  "list.ageFilterAria": "Filtrar por idade mínima da última modificação",
+  "list.ageAll": "Qualquer idade",
+  "list.ageDays": "≥ {days}d atrás",
+  "list.allNewerThanAgeTitle": "Todos os {count} item(ns) foram modificados nos últimos {days} dias.",
+  "list.allNewerThanAgeSub": "Reduza ou limpe o filtro de idade para ver áreas modificadas recentemente.",
+  "list.clearAgeFilter": "Mostrar qualquer idade",
   "list.legendAria": "Entender cores das barras e tags de risco",
   "list.legendButton": "Cores",
   "list.legendDialogAria": "Significado das cores e tags",
@@ -255,6 +261,12 @@ export const ptBR: Record<MessageKey, string> = {
   "settings.presetAiModels": "Modelos e caches de IA / LLM locais",
   "settings.presetAiModelsDesc":
     "Ollama, Hugging Face, LM Studio e PyTorch/MLX · modo somente leitura / guiado",
+  "settings.presetPackageStores": "Package stores e caches modernos",
+  "settings.presetPackageStoresDesc":
+    "uv, pnpm, bun, Cargo (CARGO_HOME + target/), Go (GOCACHE/GOMODCACHE), Playwright e brew · modo guiado",
+  "settings.presetAgentWorktrees": "Git worktrees de agentes de código",
+  "settings.presetAgentWorktreesDesc":
+    "Worktrees do Claude Code, Codex e Cursor · worktrees sujas ficam estritamente somente leitura",
   "settings.presetApps": "Aplicativos",
   "settings.presetAppsDesc": "/Applications · modo guiado",
   "settings.presetBuildCaches": "Caches de build e pacotes",
@@ -414,6 +426,31 @@ export const ptBR: Record<MessageKey, string> = {
     "Contém dispositivos e runtimes de simuladores gerenciados pelo Xcode. Apagar arquivos manualmente pode deixar metadados corrompidos.",
   "warn.xcode_simulators.safe":
     "Inspecione e limpe dispositivos/runtimes não utilizados com comandos `xcrun simctl` apenas para cópia (ex.: `xcrun simctl delete unavailable`).",
+  "warn.bun_cache.title": "Cache do Bun — evite `bun pm cache rm`",
+  "warn.bun_cache.reason":
+    "Executar `bun pm cache rm` ou apagar arquivos diretamente quebra `<cache>/links/` usados por links globais e workspaces do Bun.",
+  "warn.bun_cache.safe":
+    "Simule com `bun pm cache prune --dry-run` e limpe por idade com `bun pm cache prune --max-age 30`.",
+  "warn.worktree_dirty.title": "Git worktree suja — alterações não commitadas protegidas",
+  "warn.worktree_dirty.reason":
+    "O `git status --porcelain` (somente leitura) detectou alterações não commitadas ou arquivos não rastreados nesta worktree. Comandos de remoção e quarentena ficam bloqueados.",
+  "warn.worktree_dirty.safe":
+    "Revise e faça commit ou stash das alterações dentro desta worktree primeiro.",
+  "warn.worktree_unknown.title": "Status da git worktree não verificado (somente leitura)",
+  "warn.worktree_unknown.reason":
+    "O DiskLedger não conseguiu confirmar se esta worktree está limpa (`git status` indisponível ou timeout), mantendo qualquer sugestão de remoção bloqueada.",
+  "warn.worktree_unknown.safe":
+    "Verifique `git status` manualmente no Terminal antes de qualquer limpeza.",
+  "warn.worktree_clean.title": "Git worktree limpa de agente de código",
+  "warn.worktree_clean.reason":
+    "Confirmada limpa via `git status --porcelain` (somente leitura). A quarentena direta é bloqueada pois worktrees compartilham metadados com o repositório `.git` principal.",
+  "warn.worktree_clean.safe":
+    "Revise `git worktree list` e copie `git worktree remove` para desconectá-la com segurança via Git.",
+  "warn.pkg_store.title": "Package store moderno — use a CLI nativa com --dry-run / prune",
+  "warn.pkg_store.reason":
+    "Stores gerenciados por uv, pnpm, Cargo, Go, Playwright ou Homebrew dependem de hardlinks internos, índices ou árvores de módulos somente leitura.",
+  "warn.pkg_store.safe":
+    "Use os comandos oficiais `--dry-run` e `prune`/`clean` somente para cópia abaixo em vez de mover arquivos diretamente.",
   "warn.vm.title": "Disco virtual — não apague manualmente",
   "warn.vm.reason":
     "Este arquivo representa o disco inteiro de uma máquina virtual. Removê-lo diretamente destrói o sistema e os dados da VM.",
@@ -478,6 +515,29 @@ export const ptBR: Record<MessageKey, string> = {
   "hint.simulators_runtimes": "Revisar runtimes não utilizados do simulador Xcode via xcrun simctl",
   "hint.xcode_derived_data":
     "Cache de build Xcode DerivedData; inspecione projetos ou limpe via comando somente para cópia",
+  "hint.pkg_uv":
+    "Cache Python do uv: inspecione o tamanho e limpe entradas não referenciadas com uv cache prune",
+  "hint.pkg_pnpm":
+    "Store global do pnpm: remova pacotes não referenciados com segurança via pnpm store prune",
+  "hint.pkg_bun":
+    "Cache do Bun: use bun pm cache prune --dry-run / --max-age; evite bun pm cache rm (quebra <cache>/links/)",
+  "hint.pkg_cargo":
+    "Cache do Cargo (CARGO_HOME): inspecione registry/git antes de limpar",
+  "hint.pkg_cargo_target":
+    "Diretório target/ de build Rust (Cargo): simule a limpeza com cargo clean --dry-run",
+  "hint.pkg_go_cache": "Cache de build do Go (GOCACHE): simule a limpeza com go clean -n -cache",
+  "hint.pkg_go_modcache":
+    "Cache de módulos do Go (GOMODCACHE): árvore somente leitura; simule com go clean -n -modcache",
+  "hint.pkg_playwright":
+    "Cache de navegadores Playwright (ms-playwright): revise versões instaladas antes de remover",
+  "hint.pkg_homebrew":
+    "Cache de downloads do Homebrew: simule a limpeza com brew cleanup --dry-run",
+  "hint.worktree_clean":
+    "Git worktree limpa (verificada via git status); inspecione e remova via git worktree remove somente cópia",
+  "hint.worktree_dirty":
+    "Git worktree suja com alterações não commitadas — protegida somente leitura; nunca remova antes de commitar ou fazer stash",
+  "hint.worktree_unknown":
+    "Status da git worktree não pôde ser verificado — protegida somente leitura (fail-closed)",
   "hint.cache_artifacts": "Inspecionar pacotes em cache e artefatos de build",
   "hint.developer_tools": "Revisar SDKs e artefatos de build",
   "hint.applications": "Revisar aplicativos que você não usa mais",

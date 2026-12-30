@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     breadcrumbLabel,
+    filterByMinAgeDays,
     filterByMinDisplayMiB,
     formatAgeDays,
     formatBinaryBytes,
@@ -84,6 +85,7 @@
     translate(locale, key, params);
 
   let showAllBelowMin = $state(false);
+  let minAgeDays = $state(0);
   let showLegend = $state(false);
   let legendAnchorEl = $state<HTMLDivElement | null>(null);
   let showExportMenu = $state(false);
@@ -132,13 +134,15 @@
     }
   }
   let grouped = $derived(splitObservations(observations));
-  let filteredMeasured = $derived(
+  let filteredBySize = $derived(
     showAllBelowMin
       ? { visible: grouped.measured, hiddenCount: 0 }
       : filterByMinDisplayMiB(grouped.measured, minDisplayMiB)
   );
-  let measured = $derived(filteredMeasured.visible);
-  let hiddenSmallCount = $derived(filteredMeasured.hiddenCount);
+  let filteredByAge = $derived(filterByMinAgeDays(filteredBySize.visible, minAgeDays));
+  let measured = $derived(filteredByAge.visible);
+  let hiddenSmallCount = $derived(filteredBySize.hiddenCount);
+  let hiddenRecentCount = $derived(filteredByAge.hiddenCount);
   let attention = $derived(grouped.attention);
 
   let maxBytes = $derived.by(() => {
@@ -182,7 +186,13 @@
     if (obs.app && obs.app !== "—") {
       parts.push(obs.app);
     }
-    if (mode === "dumps" || obs.category === "possible_dump") {
+    if (
+      mode === "dumps" ||
+      obs.category === "possible_dump" ||
+      minAgeDays > 0 ||
+      obs.hintKey?.startsWith("hint.pkg_") ||
+      obs.hintKey?.startsWith("hint.worktree_")
+    ) {
       const age = formatAgeDays(obs.modTimeUnix, Date.now(), locale);
       if (age) parts.push(age);
     }
@@ -322,6 +332,23 @@
       </span>
 
       {#if mode === "overview"}
+        <label class="age-filter">
+          <span class="sr-only">{t("list.ageFilterAria")}</span>
+          <select
+            class="age-select"
+            aria-label={t("list.ageFilterAria")}
+            value={minAgeDays}
+            onchange={(e) => (minAgeDays = Number.parseInt(e.currentTarget.value, 10) || 0)}
+          >
+            <option value={0}>{t("list.ageAll")}</option>
+            <option value={7}>{t("list.ageDays", { days: 7 })}</option>
+            <option value={30}>{t("list.ageDays", { days: 30 })}</option>
+            <option value={90}>{t("list.ageDays", { days: 90 })}</option>
+          </select>
+        </label>
+      {/if}
+
+      {#if mode === "overview"}
         <button
           type="button"
           class="snapshot-pill"
@@ -443,6 +470,21 @@
           <p class="empty-title">{t("list.emptyDefaultTitle")}</p>
           <p class="empty-sub">{t("list.emptyDefaultSub")}</p>
         {/if}
+      </div>
+    {:else if measured.length === 0 && attention.length === 0 && hiddenRecentCount > 0}
+      <div class="empty-state">
+        <p class="empty-title">
+          {t("list.allNewerThanAgeTitle", { count: hiddenRecentCount, days: minAgeDays })}
+        </p>
+        <p class="empty-sub">{t("list.allNewerThanAgeSub")}</p>
+        <button
+          type="button"
+          class="btn"
+          style="margin-top: 8px"
+          onclick={() => (minAgeDays = 0)}
+        >
+          {t("list.clearAgeFilter")}
+        </button>
       </div>
     {:else if measured.length === 0 && attention.length === 0 && hiddenSmallCount > 0}
       <div class="empty-state">
@@ -694,6 +736,40 @@
 
   .meta-text {
     white-space: nowrap;
+  }
+
+  .age-filter {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .age-select {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .age-select:hover {
+    color: var(--text-primary);
+    background: var(--row-hover);
   }
 
   .snapshot-pill {

@@ -1036,3 +1036,107 @@ func TestEvaluateForStageBlocksContainerVMDisksAndXcodeDerivedData(t *testing.T)
 		t.Fatalf("EvaluateForStage(~/OrbStack) = %+v, want Eligible=false Mode=readonly", decMount)
 	}
 }
+
+func TestEvaluatePackageStoresAndAgentWorktreesGuardrails(t *testing.T) {
+	home := "/Users/dev"
+
+	guidedPaths := []struct {
+		name        string
+		path        string
+		wantPrimary string
+	}{
+		{"uv cache", home + "/Library/Caches/uv", "uv cache size --human"},
+		{"pnpm store", home + "/Library/pnpm/store", "pnpm store path"},
+		{"bun cache", home + "/.bun/install/cache", "bun pm cache prune --dry-run"},
+		{"cargo registry", home + "/.cargo/registry", `du -sh "${CARGO_HOME:-$HOME/.cargo}"/{registry,git}`},
+		{"go build cache", home + "/Library/Caches/go-build", "go clean -n -cache"},
+		{"go mod cache", home + "/go/pkg/mod", "go clean -n -modcache"},
+		{"playwright browsers", home + "/Library/Caches/ms-playwright", `ls -lh "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"`},
+		{"homebrew cache", home + "/Library/Caches/Homebrew", "brew cleanup --dry-run"},
+	}
+
+	for _, tc := range guidedPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := Evaluate(tc.path, "directory", home)
+			if dec.Eligible || dec.Mode != ModeGuided {
+				t.Fatalf("Evaluate(%q) = %+v, want Eligible=false Mode=guided", tc.path, dec)
+			}
+			if dec.GuidedCommand != tc.wantPrimary {
+				t.Fatalf("GuidedCommand = %q, want %q", dec.GuidedCommand, tc.wantPrimary)
+			}
+			for _, cmd := range append([]string{dec.GuidedCommand}, dec.GuidedCommands...) {
+				if strings.Contains(strings.ToLower(cmd), "bun pm cache rm") {
+					t.Fatalf("policy leaked forbidden bun pm cache rm: %q", cmd)
+				}
+			}
+		})
+	}
+
+	t.Run("agent worktree path defaults fail-closed readonly", func(t *testing.T) {
+		for _, p := range []string{
+			home + "/.codex/worktrees/id1/repo",
+			home + "/.cursor/worktrees/repo/w1",
+			home + "/Workspace/app/.claude/worktrees/wt-1",
+		} {
+			dec := Evaluate(p, "directory", home)
+			if dec.Eligible || dec.Mode != ModeReadOnly {
+				t.Fatalf("Evaluate(%q) = %+v, want ModeReadOnly Eligible=false", p, dec)
+			}
+			if dec.GuidedCommand != "" || len(dec.GuidedCommands) != 0 {
+				t.Fatalf("unverified worktree leaked commands: %+v", dec)
+			}
+		}
+	})
+
+	t.Run("EvaluateWorktree enforces clean vs dirty vs unknown guardrails", func(t *testing.T) {
+		wt := home + "/.codex/worktrees/id1/repo"
+
+		dirty := EvaluateWorktree(wt, classify.WorktreeDirty)
+		if dirty.Eligible || dirty.Mode != ModeReadOnly || dirty.GuidedCommand != "" || len(dirty.GuidedCommands) != 0 {
+			t.Fatalf("dirty worktree must be readonly with zero commands: %+v", dirty)
+		}
+
+		unknown := EvaluateWorktree(wt, classify.WorktreeUnknown)
+		if unknown.Eligible || unknown.Mode != ModeReadOnly || unknown.GuidedCommand != "" || len(unknown.GuidedCommands) != 0 {
+			t.Fatalf("unknown worktree must fail closed readonly: %+v", unknown)
+		}
+
+		clean := EvaluateWorktree(wt, classify.WorktreeClean)
+		if clean.Eligible || clean.Mode != ModeGuided || len(clean.GuidedCommands) != 3 {
+			t.Fatalf("clean worktree expected guided with 3 copy-only commands: %+v", clean)
+		}
+	})
+
+	t.Run("EvaluateForStage blocks direct and parent staging of bun cache and agent worktrees", func(t *testing.T) {
+		tmpHome := t.TempDir()
+		bunCache := filepath.Join(tmpHome, ".bun", "install", "cache")
+		wtDir := filepath.Join(tmpHome, ".codex", "worktrees", "id1", "repo")
+		rustTarget := filepath.Join(tmpHome, "Workspace", "crate", "target")
+		for _, d := range []string{bunCache, wtDir, rustTarget} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(tmpHome, "Workspace", "crate", "Cargo.toml"), []byte("[package]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, target := range []string{bunCache, filepath.Join(tmpHome, ".bun"), rustTarget} {
+			dec, err := EvaluateForStage(target, tmpHome)
+			if err != nil {
+				t.Fatalf("EvaluateForStage(%q) err: %v", target, err)
+			}
+			if dec.Eligible || dec.Mode != ModeGuided {
+				t.Fatalf("EvaluateForStage(%q) = %+v, want Eligible=false Mode=guided", target, dec)
+			}
+		}
+
+		decWT, err := EvaluateForStage(wtDir, tmpHome)
+		if err != nil {
+			t.Fatalf("EvaluateForStage(wtDir) err: %v", err)
+		}
+		if decWT.Eligible || decWT.Mode != ModeReadOnly {
+			t.Fatalf("EvaluateForStage(wtDir) = %+v, want Eligible=false Mode=readonly", decWT)
+		}
+	})
+}

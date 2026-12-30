@@ -71,10 +71,11 @@ function buildShimScript(fixture, mode) {
       mode === "ai-verify" ||
       mode === "ai-hf" ||
       mode === "ai-ollama" ||
-      mode === "runtime-verify"
+      mode === "runtime-verify" ||
+      mode === "pkg-verify"
         ? "pt-BR"
         : "auto",
-    presets: { docker: true, simulators: true, aiModels: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
+    presets: { docker: true, simulators: true, aiModels: true, packageStores: true, agentWorktrees: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
     customRoots: [],
     dumpScanFolders: [fixture.homeDir || "/Users/test"],
     excludedPatterns: ["node_modules", ".git"],
@@ -94,7 +95,9 @@ function buildShimScript(fixture, mode) {
       ? fixture.aiObservations || []
       : mode === "runtime-verify"
         ? fixture.runtimeObservations || []
-        : fixture.observations || [];
+        : mode === "pkg-verify"
+          ? fixture.pkgObservations || []
+          : fixture.observations || [];
   window.go = {
     bridge: {
       App: {
@@ -360,6 +363,100 @@ function buildShimScript(fixture, mode) {
     });
   }
 
+  async function runPkgWorktreeVerification() {
+    const errors = [];
+    const checks = {};
+    const assert = (name, cond, detail) => {
+      checks[name] = Boolean(cond);
+      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
+    };
+    try {
+      await sleep(120);
+      const startBtn = document.querySelector(".ring-center-btn");
+      assert("pkg_start_btn_found", Boolean(startBtn));
+      if (startBtn) startBtn.click();
+      await sleep(260);
+
+      const allRows = Array.from(document.querySelectorAll(".row"));
+      assert("pkg_rows_rendered", allRows.length >= 6, "rows=" + allRows.length);
+      assert(
+        "pkg_zero_quarantine_checkboxes",
+        allRows.every((r) => !r.querySelector('input[type="checkbox"]'))
+      );
+
+      // 1. Age filter (>= 30d) filters out recent items and retains 45d-old Bun & worktrees.
+      const ageSelect = document.querySelector(".age-select");
+      assert("age_filter_select_found", Boolean(ageSelect));
+      if (ageSelect) {
+        ageSelect.value = "30";
+        ageSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(120);
+      }
+      const agedRows = Array.from(document.querySelectorAll(".row"));
+      assert("age_filter_30d_reduced_rows", agedRows.length >= 3 && agedRows.length < allRows.length, "aged=" + agedRows.length + " all=" + allRows.length);
+
+      // 2. Bun cache -> danger warning about <cache>/links/ and copyable dry-run (never bun pm cache rm).
+      const bunRow = agedRows.find((r) => (r.textContent || "").includes(".bun/install/cache"));
+      assert("bun_row_found", Boolean(bunRow));
+      if (bunRow) {
+        bunRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        const hasDanger = Boolean(document.querySelector(".inspector .callout.danger"));
+        assert("bun_links_danger_warning", hasDanger && text.includes("<cache>/links/") && text.includes("bun pm cache prune --dry-run"));
+        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        for (const btn of copyBtns) btn.click();
+        await sleep(60);
+        assert(
+          "bun_copy_cmds_safe",
+          copiedCommands.includes("bun pm cache prune --dry-run") &&
+            copiedCommands.every((c) => !c.includes("bun pm cache rm")),
+          JSON.stringify(copiedCommands)
+        );
+      }
+
+      // 3. Dirty git worktree -> danger warning, Somente leitura, ZERO copy/remove buttons.
+      const dirtyRow = agedRows.find((r) => (r.textContent || "").includes("wt-dirty"));
+      assert("dirty_wt_row_found", Boolean(dirtyRow));
+      if (dirtyRow) {
+        dirtyRow.click();
+        await sleep(120);
+        const text = document.querySelector(".inspector")?.textContent || "";
+        const copyBtns = document.querySelectorAll(".inspector .btn-cmd-copy");
+        assert(
+          "dirty_wt_strictly_readonly_no_commands",
+          Boolean(document.querySelector(".inspector .callout.danger")) &&
+            text.includes("Somente leitura") &&
+            copyBtns.length === 0 &&
+            !text.includes("git worktree remove")
+        );
+      }
+
+      // 4. Clean git worktree -> Guiado + copyable git worktree remove.
+      const cleanRow = agedRows.find((r) => (r.textContent || "").includes("repo-clean"));
+      assert("clean_wt_row_found", Boolean(cleanRow));
+      if (cleanRow) {
+        cleanRow.click();
+        await sleep(120);
+        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
+        for (const btn of copyBtns) btn.click();
+        await sleep(60);
+        assert(
+          "clean_wt_copy_remove_cmd",
+          copiedCommands.some((c) => c.startsWith("git worktree remove ")),
+          JSON.stringify(copiedCommands)
+        );
+      }
+    } catch (err) {
+      errors.push(String(err));
+    }
+    await fetch("/__e2e_result", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
+    });
+  }
+
   window.addEventListener("load", () => {
     document.documentElement.setAttribute("data-theme", "dark");
     if (mode === "ai-verify") {
@@ -368,6 +465,10 @@ function buildShimScript(fixture, mode) {
     }
     if (mode === "runtime-verify") {
       runRuntimeVerification();
+      return;
+    }
+    if (mode === "pkg-verify") {
+      runPkgWorktreeVerification();
       return;
     }
     setTimeout(() => {
@@ -601,6 +702,7 @@ async function main() {
   mkdirSync(aiEvidenceDir, { recursive: true });
   let aiVerifyResult = null;
   let runtimeVerifyResult = null;
+  let pkgVerifyResult = null;
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -649,6 +751,24 @@ async function main() {
     if (!runtimeVerifyResult?.ok) {
       throw new Error(
         `Container/Xcode guided UI verification failed: ${JSON.stringify(runtimeVerifyResult)}`
+      );
+    }
+
+    // Automated interactive UI verification for ENV-54 package stores, age filter, and clean/dirty worktrees.
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=bad-path&mode=pkg-verify`,
+      join(aiEvidenceDir, "ui-pkg-verify-final.png"),
+      join(tmpProfile, "pkg-verify")
+    );
+    pkgVerifyResult = getVerifyResult();
+    writeFileSync(
+      join(aiEvidenceDir, "pkg-verify-result.json"),
+      JSON.stringify(pkgVerifyResult, null, 2) + "\n"
+    );
+    if (!pkgVerifyResult?.ok) {
+      throw new Error(
+        `Package stores/worktrees UI verification failed: ${JSON.stringify(pkgVerifyResult)}`
       );
     }
 
@@ -705,7 +825,9 @@ async function main() {
         aiRadarUiChecks: aiVerifyResult?.checks ?? null,
         aiRadarCopiedCommands: aiVerifyResult?.copiedCommands ?? [],
         runtimeGuidedUiChecks: runtimeVerifyResult?.checks ?? null,
-        runtimeGuidedCopiedCommands: runtimeVerifyResult?.copiedCommands ?? []
+        runtimeGuidedCopiedCommands: runtimeVerifyResult?.copiedCommands ?? [],
+        pkgWorktreeUiChecks: pkgVerifyResult?.checks ?? null,
+        pkgWorktreeCopiedCommands: pkgVerifyResult?.copiedCommands ?? []
       },
       null,
       2
