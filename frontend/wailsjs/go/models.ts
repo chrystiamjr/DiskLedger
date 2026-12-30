@@ -1,5 +1,5 @@
 export namespace config {
-	
+
 	export class PresetToggles {
 	    docker: boolean;
 	    simulators: boolean;
@@ -11,11 +11,11 @@ export namespace config {
 	    userCaches: boolean;
 	    personalFolders: boolean;
 	    hprofDumps: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PresetToggles(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.docker = source["docker"];
@@ -46,11 +46,11 @@ export namespace config {
 	    dumpMinSizeMB: number;
 	    dumpMinAgeDays: number;
 	    appDetection: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.language = source["language"];
@@ -69,7 +69,7 @@ export namespace config {
 	        this.dumpMinAgeDays = source["dumpMinAgeDays"];
 	        this.appDetection = source["appDetection"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -92,7 +92,7 @@ export namespace config {
 }
 
 export namespace quarantine {
-	
+
 	export class Entry {
 	    id: string;
 	    batchId: string;
@@ -103,11 +103,11 @@ export namespace quarantine {
 	    allocatedBytes: number;
 	    stagedAt: string;
 	    status: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Entry(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -126,6 +126,36 @@ export namespace quarantine {
 
 export namespace report {
 
+	export class DiffItem {
+	    path: string;
+	    kind: string;
+	    category: string;
+	    source: string;
+	    status: string;
+	    beforeBytes?: number;
+	    afterBytes?: number;
+	    deltaBytes: number;
+	    beforeStatus?: string;
+	    afterStatus?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new DiffItem(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.kind = source["kind"];
+	        this.category = source["category"];
+	        this.source = source["source"];
+	        this.status = source["status"];
+	        this.beforeBytes = source["beforeBytes"];
+	        this.afterBytes = source["afterBytes"];
+	        this.deltaBytes = source["deltaBytes"];
+	        this.beforeStatus = source["beforeStatus"];
+	        this.afterStatus = source["afterStatus"];
+	    }
+	}
 	export class ExportRequest {
 	    format: string;
 	    locale: string;
@@ -198,6 +228,94 @@ export namespace report {
 	        this.bytesWritten = source["bytesWritten"];
 	    }
 	}
+	export class HistoryEntry {
+	    id: string;
+	    generatedAt: string;
+	    volumePath: string;
+	    volumeTotalBytes: number;
+	    volumeUsedBytes: number;
+	    volumeAvailableBytes: number;
+	    overviewCount: number;
+	    dumpsCount: number;
+	    totalMeasuredBytes: number;
+	    quarantineCount: number;
+	    quarantineBytes: number;
+
+	    static createFrom(source: any = {}) {
+	        return new HistoryEntry(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.generatedAt = source["generatedAt"];
+	        this.volumePath = source["volumePath"];
+	        this.volumeTotalBytes = source["volumeTotalBytes"];
+	        this.volumeUsedBytes = source["volumeUsedBytes"];
+	        this.volumeAvailableBytes = source["volumeAvailableBytes"];
+	        this.overviewCount = source["overviewCount"];
+	        this.dumpsCount = source["dumpsCount"];
+	        this.totalMeasuredBytes = source["totalMeasuredBytes"];
+	        this.quarantineCount = source["quarantineCount"];
+	        this.quarantineBytes = source["quarantineBytes"];
+	    }
+	}
+	export class ScanDiff {
+	    before: HistoryEntry;
+	    after: HistoryEntry;
+	    volumeAvailableDelta: number;
+	    volumeUsedDelta: number;
+	    measuredDelta: number;
+	    quarantineBytesDelta: number;
+	    quarantineCountDelta: number;
+	    grewCount: number;
+	    shrankCount: number;
+	    addedCount: number;
+	    removedCount: number;
+	    unchangedCount: number;
+	    unmeasuredCount: number;
+	    items: DiffItem[];
+
+	    static createFrom(source: any = {}) {
+	        return new ScanDiff(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.before = this.convertValues(source["before"], HistoryEntry);
+	        this.after = this.convertValues(source["after"], HistoryEntry);
+	        this.volumeAvailableDelta = source["volumeAvailableDelta"];
+	        this.volumeUsedDelta = source["volumeUsedDelta"];
+	        this.measuredDelta = source["measuredDelta"];
+	        this.quarantineBytesDelta = source["quarantineBytesDelta"];
+	        this.quarantineCountDelta = source["quarantineCountDelta"];
+	        this.grewCount = source["grewCount"];
+	        this.shrankCount = source["shrankCount"];
+	        this.addedCount = source["addedCount"];
+	        this.removedCount = source["removedCount"];
+	        this.unchangedCount = source["unchangedCount"];
+	        this.unmeasuredCount = source["unmeasuredCount"];
+	        this.items = this.convertValues(source["items"], DiffItem);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -214,14 +332,18 @@ export namespace scanner {
 	    reviewPriority: number;
 	    actionMode: string;
 	    eligible: boolean;
+	    criticalProtected: boolean;
+	    isVirtualDisk: boolean;
+	    noticeKey?: string;
+	    noticeSeverity?: string;
 	    hint: string;
 	    hintKey?: string;
 	    guidedCommand: string;
 	    guidedCommands?: string[];
 	    detail: string;
-	    allocatedBytes?: number | null;
-	    logicalBytes?: number | null;
-	    privateBytes?: number | null;
+	    allocatedBytes?: number;
+	    logicalBytes?: number;
+	    privateBytes?: number;
 	    hardLinks: number;
 	    app: string;
 	    modTimeUnix: number;
@@ -244,6 +366,10 @@ export namespace scanner {
 	        this.reviewPriority = source["reviewPriority"];
 	        this.actionMode = source["actionMode"];
 	        this.eligible = source["eligible"];
+	        this.criticalProtected = source["criticalProtected"];
+	        this.isVirtualDisk = source["isVirtualDisk"];
+	        this.noticeKey = source["noticeKey"];
+	        this.noticeSeverity = source["noticeSeverity"];
 	        this.hint = source["hint"];
 	        this.hintKey = source["hintKey"];
 	        this.guidedCommand = source["guidedCommand"];
@@ -264,11 +390,11 @@ export namespace scanner {
 	    totalBytes: number;
 	    usedBytes: number;
 	    availableBytes: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new VolumeInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];

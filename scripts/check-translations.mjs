@@ -23,11 +23,21 @@ export function extractGoHintKeys(goSource) {
   return Array.from(keys).sort();
 }
 
+export function extractGoNoticeKeys(goSource) {
+  const keys = new Set();
+  const re = /"(warn\.[a-z0-9_]+)"/g;
+  let m;
+  while ((m = re.exec(goSource)) !== null) {
+    keys.add(m[1]);
+  }
+  return Array.from(keys).sort();
+}
+
 function placeholders(str) {
   return Array.from(new Set(str.match(/\{[a-zA-Z0-9_]+\}/g) ?? [])).sort();
 }
 
-export function checkTranslations({ enSource, ptSource, goClassifySource }) {
+export function checkTranslations({ enSource, ptSource, goClassifySource, goPolicySource = "" }) {
   const en = parseCatalogKeys(enSource);
   const pt = parseCatalogKeys(ptSource);
   const errors = [];
@@ -56,22 +66,33 @@ export function checkTranslations({ enSource, ptSource, goClassifySource }) {
     }
   }
 
-  for (const hintKey of extractGoHintKeys(goClassifySource)) {
+  const goHintKeys = extractGoHintKeys(goClassifySource);
+  for (const hintKey of goHintKeys) {
     if (!en.has(hintKey)) errors.push(`Go classify HintKey "${hintKey}" missing in en-US`);
     if (!pt.has(hintKey)) errors.push(`Go classify HintKey "${hintKey}" missing in pt-BR`);
+  }
+
+  const goNoticeKeys = extractGoNoticeKeys(goPolicySource);
+  for (const noticeKey of goNoticeKeys) {
+    for (const suffix of ["title", "reason"]) {
+      const fullKey = `${noticeKey}.${suffix}`;
+      if (!en.has(fullKey)) errors.push(`Go policy NoticeKey "${fullKey}" missing in en-US`);
+      if (!pt.has(fullKey)) errors.push(`Go policy NoticeKey "${fullKey}" missing in pt-BR`);
+    }
   }
 
   return {
     ok: errors.length === 0,
     enCount: en.size,
     ptCount: pt.size,
-    goHintKeys: extractGoHintKeys(goClassifySource).length,
+    goHintKeys: goHintKeys.length,
+    goNoticeKeys: goNoticeKeys.length,
     errors
   };
 }
 
-function readClassifySources(root) {
-  const dir = resolve(root, "internal/classify");
+function readGoDirSources(root, relDir) {
+  const dir = resolve(root, relDir);
   const files = readdirSync(dir)
     .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
     .sort();
@@ -83,7 +104,8 @@ function main() {
   const res = checkTranslations({
     enSource: readFileSync(resolve(root, "frontend/src/lib/i18n/en-US.ts"), "utf8"),
     ptSource: readFileSync(resolve(root, "frontend/src/lib/i18n/pt-BR.ts"), "utf8"),
-    goClassifySource: readClassifySources(root)
+    goClassifySource: readGoDirSources(root, "internal/classify"),
+    goPolicySource: readGoDirSources(root, "internal/policy")
   });
   if (!res.ok) {
     console.error("Translation parity check failed:");
@@ -91,7 +113,7 @@ function main() {
     process.exit(1);
   }
   console.log(
-    `Translation parity OK: ${res.enCount} en-US keys, ${res.ptCount} pt-BR keys, ${res.goHintKeys} Go HintKeys.`
+    `Translation parity OK: ${res.enCount} en-US keys, ${res.ptCount} pt-BR keys, ${res.goHintKeys} Go HintKeys, ${res.goNoticeKeys} Go NoticeKeys.`
   );
 }
 

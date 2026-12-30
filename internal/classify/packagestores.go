@@ -97,113 +97,317 @@ func resolvePackageStoreEnvFromLookup(homeDir string, getenv func(string) string
 	}
 }
 
-func normalizePackageStoreEnv(env PackageStoreEnvConfig, cleanHome string) PackageStoreEnvConfig {
+// Normalize expands home prefixes and drops non-absolute override paths.
+func (e PackageStoreEnvConfig) Normalize(homeDir string) PackageStoreEnvConfig {
+	cleanHome := cleanHomePath(homeDir)
 	return PackageStoreEnvConfig{
-		UVCacheDir:             expandEnvAbsPath(env.UVCacheDir, cleanHome),
-		PnpmStoreDir:           expandEnvAbsPath(env.PnpmStoreDir, cleanHome),
-		BunCacheDir:            expandEnvAbsPath(env.BunCacheDir, cleanHome),
-		CargoHome:              expandEnvAbsPath(env.CargoHome, cleanHome),
-		GoCache:                expandEnvAbsPath(env.GoCache, cleanHome),
-		GoModCache:             expandEnvAbsPath(env.GoModCache, cleanHome),
-		GoPath:                 expandEnvAbsPath(env.GoPath, cleanHome),
-		PlaywrightBrowsersPath: expandEnvAbsPath(env.PlaywrightBrowsersPath, cleanHome),
-		HomebrewCache:          expandEnvAbsPath(env.HomebrewCache, cleanHome),
-		XDGCacheHome:           expandEnvAbsPath(env.XDGCacheHome, cleanHome),
-		XDGDataHome:            expandEnvAbsPath(env.XDGDataHome, cleanHome),
+		UVCacheDir:             expandEnvAbsPath(e.UVCacheDir, cleanHome),
+		PnpmStoreDir:           expandEnvAbsPath(e.PnpmStoreDir, cleanHome),
+		BunCacheDir:            expandEnvAbsPath(e.BunCacheDir, cleanHome),
+		CargoHome:              expandEnvAbsPath(e.CargoHome, cleanHome),
+		GoCache:                expandEnvAbsPath(e.GoCache, cleanHome),
+		GoModCache:             expandEnvAbsPath(e.GoModCache, cleanHome),
+		GoPath:                 expandEnvAbsPath(e.GoPath, cleanHome),
+		PlaywrightBrowsersPath: expandEnvAbsPath(e.PlaywrightBrowsersPath, cleanHome),
+		HomebrewCache:          expandEnvAbsPath(e.HomebrewCache, cleanHome),
+		XDGCacheHome:           expandEnvAbsPath(e.XDGCacheHome, cleanHome),
+		XDGDataHome:            expandEnvAbsPath(e.XDGDataHome, cleanHome),
 	}
+}
+
+// ResolveSymlinks canonicalizes any existing symlinked package-store override paths.
+func (e PackageStoreEnvConfig) ResolveSymlinks() PackageStoreEnvConfig {
+	return PackageStoreEnvConfig{
+		UVCacheDir:             resolveSymlinkPath(e.UVCacheDir),
+		PnpmStoreDir:           resolveSymlinkPath(e.PnpmStoreDir),
+		BunCacheDir:            resolveSymlinkPath(e.BunCacheDir),
+		CargoHome:              resolveSymlinkPath(e.CargoHome),
+		GoCache:                resolveSymlinkPath(e.GoCache),
+		GoModCache:             resolveSymlinkPath(e.GoModCache),
+		GoPath:                 resolveSymlinkPath(e.GoPath),
+		PlaywrightBrowsersPath: resolveSymlinkPath(e.PlaywrightBrowsersPath),
+		HomebrewCache:          resolveSymlinkPath(e.HomebrewCache),
+		XDGCacheHome:           resolveSymlinkPath(e.XDGCacheHome),
+		XDGDataHome:            resolveSymlinkPath(e.XDGDataHome),
+	}
+}
+
+type packageStoreSpec struct {
+	roots            func(cleanHome string, env PackageStoreEnvConfig) []string
+	fallbackSegments []string
+	match            PackageStoreMatch
+}
+
+func appendNonEmpty(dst []string, paths ...string) []string {
+	for _, p := range paths {
+		if p != "" {
+			dst = append(dst, p)
+		}
+	}
+	return dst
+}
+
+// packageStoreSpecs defines each modern package store's candidate roots, fallback
+// path segments, and guided match metadata in one authoritative table.
+// Order matches ResolvePackageStoreRoots discovery order.
+var packageStoreSpecs = []packageStoreSpec{
+	{
+		// 1. uv (Python)
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.UVCacheDir)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "Library", "Caches", "uv"))
+			}
+			if env.XDGCacheHome != "" {
+				out = append(out, filepath.Join(env.XDGCacheHome, "uv"))
+			}
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, ".cache", "uv"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"Library/Caches/uv", ".cache/uv"},
+		match: PackageStoreMatch{
+			Kind:          StoreUV,
+			Category:      CacheLocation,
+			Risk:          RiskMedium,
+			Hint:          "uv Python package cache: inspect size and prune unreferenced entries with uv cache prune",
+			HintKey:       "hint.pkg_uv",
+			GuidedCommand: "uv cache size --human",
+			GuidedCommands: []string{
+				"uv cache size --human",
+				"uv cache dir",
+				"uv cache prune",
+			},
+		},
+	},
+	{
+		// 2. pnpm store
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.PnpmStoreDir)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "Library", "pnpm", "store"))
+			}
+			if env.XDGDataHome != "" {
+				out = append(out, filepath.Join(env.XDGDataHome, "pnpm", "store"))
+			}
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, ".local", "share", "pnpm", "store"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"Library/pnpm/store", ".local/share/pnpm/store"},
+		match: PackageStoreMatch{
+			Kind:          StorePnpm,
+			Category:      CacheLocation,
+			Risk:          RiskHigh,
+			Hint:          "pnpm global content-addressable store: prune unreferenced packages safely with pnpm store prune",
+			HintKey:       "hint.pkg_pnpm",
+			GuidedCommand: "pnpm store path",
+			GuidedCommands: []string{
+				"pnpm store path",
+				"pnpm store prune",
+			},
+		},
+	},
+	{
+		// 3. bun install cache — NEVER suggest `bun pm cache rm` (breaks <cache>/links/).
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.BunCacheDir)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, ".bun", "install", "cache"))
+			}
+			return out
+		},
+		fallbackSegments: []string{".bun/install/cache"},
+		match: PackageStoreMatch{
+			Kind:          StoreBun,
+			Category:      CacheLocation,
+			Risk:          RiskHigh,
+			Hint:          "Bun package cache: use bun pm cache prune --dry-run / --max-age; avoid bun pm cache rm (breaks <cache>/links/)",
+			HintKey:       "hint.pkg_bun",
+			GuidedCommand: "bun pm cache prune --dry-run",
+			GuidedCommands: []string{
+				"bun pm cache",
+				"bun pm cache prune --dry-run",
+				"bun pm cache prune --max-age 30",
+			},
+		},
+	},
+	{
+		// 4. cargo (CARGO_HOME registry & git caches)
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			if env.CargoHome != "" {
+				out = append(out, filepath.Join(env.CargoHome, "registry"), filepath.Join(env.CargoHome, "git"))
+			}
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, ".cargo", "registry"), filepath.Join(cleanHome, ".cargo", "git"))
+			}
+			return out
+		},
+		fallbackSegments: []string{".cargo/registry", ".cargo/git"},
+		match: PackageStoreMatch{
+			Kind:          StoreCargo,
+			Category:      CacheLocation,
+			Risk:          RiskMedium,
+			Hint:          "Rust Cargo cache (CARGO_HOME): inspect registry/git cache sizes before cleaning",
+			HintKey:       "hint.pkg_cargo",
+			GuidedCommand: `du -sh "${CARGO_HOME:-$HOME/.cargo}"/{registry,git}`,
+			GuidedCommands: []string{
+				`du -sh "${CARGO_HOME:-$HOME/.cargo}"/{registry,git}`,
+				"cargo cache --autoclean --dry-run",
+			},
+		},
+	},
+	{
+		// 5a. Go build cache (GOCACHE)
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.GoCache)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "Library", "Caches", "go-build"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"Library/Caches/go-build"},
+		match: PackageStoreMatch{
+			Kind:          StoreGoCache,
+			Category:      CacheLocation,
+			Risk:          RiskMedium,
+			Hint:          "Go build cache (GOCACHE): preview cleanup with go clean -n -cache",
+			HintKey:       "hint.pkg_go_cache",
+			GuidedCommand: "go clean -n -cache",
+			GuidedCommands: []string{
+				"go env GOCACHE",
+				"go clean -n -cache",
+				"go clean -cache",
+			},
+		},
+	},
+	{
+		// 5b. Go module download cache (GOMODCACHE)
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.GoModCache)
+			if env.GoPath != "" {
+				out = append(out, filepath.Join(env.GoPath, "pkg", "mod"))
+			}
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "go", "pkg", "mod"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"go/pkg/mod"},
+		match: PackageStoreMatch{
+			Kind:          StoreGoModCache,
+			Category:      CacheLocation,
+			Risk:          RiskHigh,
+			Hint:          "Go module cache (GOMODCACHE): read-only module tree; preview with go clean -n -modcache",
+			HintKey:       "hint.pkg_go_modcache",
+			GuidedCommand: "go clean -n -modcache",
+			GuidedCommands: []string{
+				"go env GOMODCACHE",
+				"go clean -n -modcache",
+				"go clean -modcache",
+			},
+		},
+	},
+	{
+		// 6. Playwright browsers (ms-playwright)
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.PlaywrightBrowsersPath)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "Library", "Caches", "ms-playwright"))
+			}
+			if env.XDGCacheHome != "" {
+				out = append(out, filepath.Join(env.XDGCacheHome, "ms-playwright"))
+			}
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, ".cache", "ms-playwright"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"ms-playwright"},
+		match: PackageStoreMatch{
+			Kind:          StorePlaywright,
+			Category:      CacheLocation,
+			Risk:          RiskMedium,
+			Hint:          "Playwright browser cache (ms-playwright): inspect installed browser revisions before removing",
+			HintKey:       "hint.pkg_playwright",
+			GuidedCommand: `ls -lh "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"`,
+			GuidedCommands: []string{
+				`ls -lh "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"`,
+				"npx playwright uninstall --all",
+			},
+		},
+	},
+	{
+		// 7. Homebrew download cache
+		roots: func(cleanHome string, env PackageStoreEnvConfig) []string {
+			var out []string
+			out = appendNonEmpty(out, env.HomebrewCache)
+			if cleanHome != "" {
+				out = append(out, filepath.Join(cleanHome, "Library", "Caches", "Homebrew"))
+			}
+			return out
+		},
+		fallbackSegments: []string{"Library/Caches/Homebrew"},
+		match: PackageStoreMatch{
+			Kind:          StoreHomebrew,
+			Category:      CacheLocation,
+			Risk:          RiskMedium,
+			Hint:          "Homebrew download cache: preview removable downloads with brew cleanup --dry-run",
+			HintKey:       "hint.pkg_homebrew",
+			GuidedCommand: "brew cleanup --dry-run",
+			GuidedCommands: []string{
+				"brew --cache",
+				"brew cleanup --dry-run",
+				"brew cleanup -s --prune=all",
+			},
+		},
+	},
+}
+
+func (s packageStoreSpec) matchesPath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
+	for _, root := range s.roots(cleanHome, env) {
+		if hasPrefixDir(cleanPath, root) {
+			return true
+		}
+	}
+	return hasAnySegment(cleanPath, s.fallbackSegments...)
+}
+
+func clonePackageStoreMatch(m PackageStoreMatch) PackageStoreMatch {
+	m.GuidedCommands = append([]string(nil), m.GuidedCommands...)
+	return m
 }
 
 // ResolvePackageStoreRoots returns ordered, deduplicated candidate directories for
 // uv, pnpm, bun, cargo, go (GOCACHE/GOMODCACHE), ms-playwright, and Homebrew cache.
 func ResolvePackageStoreRoots(homeDir string, env PackageStoreEnvConfig) []string {
 	cleanHome := cleanHomePath(homeDir)
-	env = normalizePackageStoreEnv(env, cleanHome)
+	env = env.Normalize(cleanHome)
 
 	seen := make(map[string]struct{}, 16)
 	out := make([]string, 0, 16)
-	add := func(p string) {
-		if p == "" {
-			return
+	for _, spec := range packageStoreSpecs {
+		for _, p := range spec.roots(cleanHome, env) {
+			if p == "" {
+				continue
+			}
+			clean := filepath.Clean(p)
+			if _, dup := seen[clean]; dup {
+				continue
+			}
+			seen[clean] = struct{}{}
+			out = append(out, clean)
 		}
-		clean := filepath.Clean(p)
-		if _, dup := seen[clean]; dup {
-			return
-		}
-		seen[clean] = struct{}{}
-		out = append(out, clean)
 	}
-
-	// 1. uv (Python)
-	add(env.UVCacheDir)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "Library", "Caches", "uv"))
-	}
-	if env.XDGCacheHome != "" {
-		add(filepath.Join(env.XDGCacheHome, "uv"))
-	}
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, ".cache", "uv"))
-	}
-
-	// 2. pnpm store
-	add(env.PnpmStoreDir)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "Library", "pnpm", "store"))
-	}
-	if env.XDGDataHome != "" {
-		add(filepath.Join(env.XDGDataHome, "pnpm", "store"))
-	}
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, ".local", "share", "pnpm", "store"))
-	}
-
-	// 3. bun install cache
-	add(env.BunCacheDir)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, ".bun", "install", "cache"))
-	}
-
-	// 4. cargo (CARGO_HOME registry & git caches)
-	if env.CargoHome != "" {
-		add(filepath.Join(env.CargoHome, "registry"))
-		add(filepath.Join(env.CargoHome, "git"))
-	}
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, ".cargo", "registry"))
-		add(filepath.Join(cleanHome, ".cargo", "git"))
-	}
-
-	// 5. Go (GOCACHE & GOMODCACHE)
-	add(env.GoCache)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "Library", "Caches", "go-build"))
-	}
-	add(env.GoModCache)
-	if env.GoPath != "" {
-		add(filepath.Join(env.GoPath, "pkg", "mod"))
-	}
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "go", "pkg", "mod"))
-	}
-
-	// 6. Playwright browsers (ms-playwright)
-	add(env.PlaywrightBrowsersPath)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "Library", "Caches", "ms-playwright"))
-	}
-	if env.XDGCacheHome != "" {
-		add(filepath.Join(env.XDGCacheHome, "ms-playwright"))
-	}
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, ".cache", "ms-playwright"))
-	}
-
-	// 7. Homebrew download cache
-	add(env.HomebrewCache)
-	if cleanHome != "" {
-		add(filepath.Join(cleanHome, "Library", "Caches", "Homebrew"))
-	}
-
 	return out
 }
 
@@ -580,222 +784,45 @@ func MatchPackageStorePath(path, homeDir string) (PackageStoreMatch, bool) {
 func MatchPackageStorePathWithEnv(path, homeDir string, env PackageStoreEnvConfig) (PackageStoreMatch, bool) {
 	cleanPath := filepath.Clean(path)
 	cleanHome := cleanHomePath(homeDir)
-	env = normalizePackageStoreEnv(env, cleanHome)
+	env = env.Normalize(cleanHome)
 
 	// 1. Coding-agent git worktrees (Claude Code, Codex, Cursor, or linked .git worktree).
 	if isAgentWorktreePathPattern(cleanPath, cleanHome) || IsGitWorktreeDir(cleanPath) {
 		return WorktreeGuidedMatch(cleanPath, WorktreeUnknown), true
 	}
 
-	// 2. Bun global install cache — NEVER suggest `bun pm cache rm` (breaks <cache>/links/).
-	if isBunCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreBun,
-			Category:      CacheLocation,
-			Risk:          RiskHigh,
-			Hint:          "Bun package cache: use bun pm cache prune --dry-run / --max-age; avoid bun pm cache rm (breaks <cache>/links/)",
-			HintKey:       "hint.pkg_bun",
-			GuidedCommand: "bun pm cache prune --dry-run",
-			GuidedCommands: []string{
-				"bun pm cache",
-				"bun pm cache prune --dry-run",
-				"bun pm cache prune --max-age 30",
-			},
-		}, true
+	// 2. Bun takes strict precedence so custom env overlaps never lose the no-`bun pm cache rm` guardrail.
+	for _, spec := range packageStoreSpecs {
+		if spec.match.Kind == StoreBun && spec.matchesPath(cleanPath, cleanHome, env) {
+			return clonePackageStoreMatch(spec.match), true
+		}
 	}
 
-	// 3. uv (Python) cache
-	if isUVCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreUV,
-			Category:      CacheLocation,
-			Risk:          RiskMedium,
-			Hint:          "uv Python package cache: inspect size and prune unreferenced entries with uv cache prune",
-			HintKey:       "hint.pkg_uv",
-			GuidedCommand: "uv cache size --human",
-			GuidedCommands: []string{
-				"uv cache size --human",
-				"uv cache dir",
-				"uv cache prune",
-			},
-		}, true
-	}
-
-	// 4. pnpm content-addressable store
-	if isPnpmStorePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StorePnpm,
-			Category:      CacheLocation,
-			Risk:          RiskHigh,
-			Hint:          "pnpm global content-addressable store: prune unreferenced packages safely with pnpm store prune",
-			HintKey:       "hint.pkg_pnpm",
-			GuidedCommand: "pnpm store path",
-			GuidedCommands: []string{
-				"pnpm store path",
-				"pnpm store prune",
-			},
-		}, true
-	}
-
-	// 5. Cargo registry/git caches
-	if isCargoCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreCargo,
-			Category:      CacheLocation,
-			Risk:          RiskMedium,
-			Hint:          "Rust Cargo cache (CARGO_HOME): inspect registry/git cache sizes before cleaning",
-			HintKey:       "hint.pkg_cargo",
-			GuidedCommand: `du -sh "${CARGO_HOME:-$HOME/.cargo}"/{registry,git}`,
-			GuidedCommands: []string{
-				`du -sh "${CARGO_HOME:-$HOME/.cargo}"/{registry,git}`,
-				"cargo cache --autoclean --dry-run",
-			},
-		}, true
-	}
-
-	// 6. Rust project target/ directory (requires sibling Cargo.toml regular file)
-	if isCargoTargetPath(cleanPath) {
-		manifest := filepath.Join(filepath.Dir(cleanPath), "Cargo.toml")
-		dryRun := fmt.Sprintf("cargo clean --dry-run --manifest-path %q", manifest)
-		cleanCmd := fmt.Sprintf("cargo clean --manifest-path %q", manifest)
-		return PackageStoreMatch{
-			Kind:           StoreCargoTarget,
-			Category:       DevelopmentArtifacts,
-			Risk:           RiskMedium,
-			Hint:           "Rust Cargo build target/ directory: preview reclaimable artifacts with cargo clean --dry-run",
-			HintKey:        "hint.pkg_cargo_target",
-			GuidedCommand:  dryRun,
-			GuidedCommands: []string{dryRun, cleanCmd},
-		}, true
-	}
-
-	// 7. Go build cache (GOCACHE)
-	if isGoCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreGoCache,
-			Category:      CacheLocation,
-			Risk:          RiskMedium,
-			Hint:          "Go build cache (GOCACHE): preview cleanup with go clean -n -cache",
-			HintKey:       "hint.pkg_go_cache",
-			GuidedCommand: "go clean -n -cache",
-			GuidedCommands: []string{
-				"go env GOCACHE",
-				"go clean -n -cache",
-				"go clean -cache",
-			},
-		}, true
-	}
-
-	// 8. Go module download cache (GOMODCACHE)
-	if isGoModCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreGoModCache,
-			Category:      CacheLocation,
-			Risk:          RiskHigh,
-			Hint:          "Go module cache (GOMODCACHE): read-only module tree; preview with go clean -n -modcache",
-			HintKey:       "hint.pkg_go_modcache",
-			GuidedCommand: "go clean -n -modcache",
-			GuidedCommands: []string{
-				"go env GOMODCACHE",
-				"go clean -n -modcache",
-				"go clean -modcache",
-			},
-		}, true
-	}
-
-	// 9. Playwright browser binaries (ms-playwright)
-	if isPlaywrightPath(cleanPath, cleanHome, env) {
-		cmd := `ls -lh "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/Library/Caches/ms-playwright}"`
-		return PackageStoreMatch{
-			Kind:          StorePlaywright,
-			Category:      CacheLocation,
-			Risk:          RiskMedium,
-			Hint:          "Playwright browser cache (ms-playwright): inspect installed browser revisions before removing",
-			HintKey:       "hint.pkg_playwright",
-			GuidedCommand: cmd,
-			GuidedCommands: []string{
-				cmd,
-				"npx playwright uninstall --all",
-			},
-		}, true
-	}
-
-	// 10. Homebrew download cache (brew --cache)
-	if isHomebrewCachePath(cleanPath, cleanHome, env) {
-		return PackageStoreMatch{
-			Kind:          StoreHomebrew,
-			Category:      CacheLocation,
-			Risk:          RiskMedium,
-			Hint:          "Homebrew download cache: preview removable downloads with brew cleanup --dry-run",
-			HintKey:       "hint.pkg_homebrew",
-			GuidedCommand: "brew cleanup --dry-run",
-			GuidedCommands: []string{
-				"brew --cache",
-				"brew cleanup --dry-run",
-				"brew cleanup -s --prune=all",
-			},
-		}, true
+	// 3. Remaining stores in spec order (with Cargo target/ checked right after Cargo caches).
+	for _, spec := range packageStoreSpecs {
+		if spec.match.Kind == StoreBun {
+			continue
+		}
+		if spec.matchesPath(cleanPath, cleanHome, env) {
+			return clonePackageStoreMatch(spec.match), true
+		}
+		if spec.match.Kind == StoreCargo && isCargoTargetPath(cleanPath) {
+			manifest := filepath.Join(filepath.Dir(cleanPath), "Cargo.toml")
+			dryRun := fmt.Sprintf("cargo clean --dry-run --manifest-path %q", manifest)
+			cleanCmd := fmt.Sprintf("cargo clean --manifest-path %q", manifest)
+			return PackageStoreMatch{
+				Kind:           StoreCargoTarget,
+				Category:       DevelopmentArtifacts,
+				Risk:           RiskMedium,
+				Hint:           "Rust Cargo build target/ directory: preview reclaimable artifacts with cargo clean --dry-run",
+				HintKey:        "hint.pkg_cargo_target",
+				GuidedCommand:  dryRun,
+				GuidedCommands: []string{dryRun, cleanCmd},
+			}, true
+		}
 	}
 
 	return PackageStoreMatch{}, false
-}
-
-func isBunCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.BunCacheDir != "" && hasPrefixDir(cleanPath, env.BunCacheDir) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".bun", "install", "cache")) {
-		return true
-	}
-	return hasSegment(cleanPath, ".bun/install/cache")
-}
-
-func isUVCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.UVCacheDir != "" && hasPrefixDir(cleanPath, env.UVCacheDir) {
-		return true
-	}
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "uv")) {
-		return true
-	}
-	if cleanHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, "Library", "Caches", "uv")) ||
-			hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "uv")) {
-			return true
-		}
-	}
-	return hasSegment(cleanPath, "Library/Caches/uv") || hasSegment(cleanPath, ".cache/uv")
-}
-
-func isPnpmStorePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.PnpmStoreDir != "" && hasPrefixDir(cleanPath, env.PnpmStoreDir) {
-		return true
-	}
-	if env.XDGDataHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGDataHome, "pnpm", "store")) {
-		return true
-	}
-	if cleanHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, "Library", "pnpm", "store")) ||
-			hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".local", "share", "pnpm", "store")) {
-			return true
-		}
-	}
-	return hasSegment(cleanPath, "Library/pnpm/store") || hasSegment(cleanPath, ".local/share/pnpm/store")
-}
-
-func isCargoCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.CargoHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(env.CargoHome, "registry")) ||
-			hasPrefixDir(cleanPath, filepath.Join(env.CargoHome, "git")) {
-			return true
-		}
-	}
-	if cleanHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cargo", "registry")) ||
-			hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cargo", "git")) {
-			return true
-		}
-	}
-	return hasSegment(cleanPath, ".cargo/registry") || hasSegment(cleanPath, ".cargo/git")
 }
 
 func isCargoTargetPath(cleanPath string) bool {
@@ -805,53 +832,4 @@ func isCargoTargetPath(cleanPath string) bool {
 	manifest := filepath.Join(filepath.Dir(cleanPath), "Cargo.toml")
 	info, err := os.Lstat(manifest)
 	return err == nil && info.Mode().IsRegular()
-}
-
-func isGoCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.GoCache != "" && hasPrefixDir(cleanPath, env.GoCache) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, "Library", "Caches", "go-build")) {
-		return true
-	}
-	return hasSegment(cleanPath, "Library/Caches/go-build")
-}
-
-func isGoModCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.GoModCache != "" && hasPrefixDir(cleanPath, env.GoModCache) {
-		return true
-	}
-	if env.GoPath != "" && hasPrefixDir(cleanPath, filepath.Join(env.GoPath, "pkg", "mod")) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, "go", "pkg", "mod")) {
-		return true
-	}
-	return hasSegment(cleanPath, "go/pkg/mod")
-}
-
-func isPlaywrightPath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.PlaywrightBrowsersPath != "" && hasPrefixDir(cleanPath, env.PlaywrightBrowsersPath) {
-		return true
-	}
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "ms-playwright")) {
-		return true
-	}
-	if cleanHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, "Library", "Caches", "ms-playwright")) ||
-			hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "ms-playwright")) {
-			return true
-		}
-	}
-	return hasSegment(cleanPath, "ms-playwright")
-}
-
-func isHomebrewCachePath(cleanPath, cleanHome string, env PackageStoreEnvConfig) bool {
-	if env.HomebrewCache != "" && hasPrefixDir(cleanPath, env.HomebrewCache) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, "Library", "Caches", "Homebrew")) {
-		return true
-	}
-	return hasSegment(cleanPath, "Library/Caches/Homebrew")
 }

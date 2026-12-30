@@ -70,4 +70,15 @@ test("prependChangelog, readTopChangelogVersion, and extractChangelogSection rou
   });
   assert.equal((reapplied.match(/## \[0\.2\.0\]/g) ?? []).length, 1);
   assert.match(reapplied, /Updated feature/);
+
+  // Replacing the only/last section containing literal 'Z' characters must not corrupt or duplicate.
+  const singleSection =
+    "# Changelog\n\n## [0.1.0] - 2026-12-16\n\n### Features\n- Zero-downtime ZFS check\n- Extra bullet after Z\n";
+  const replacedLast = prependChangelog(singleSection, "0.1.0", "2026-12-17", {
+    Features: ["Clean replacement"]
+  });
+  assert.equal((replacedLast.match(/## \[0\.1\.0\]/g) ?? []).length, 1);
+  assert.match(replacedLast, /Clean replacement/);
+  assert.doesNotMatch(replacedLast, /Extra bullet after Z/);
+  assert.doesNotMatch(replacedLast, /ZFS check/);
 });

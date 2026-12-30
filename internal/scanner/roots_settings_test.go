@@ -33,7 +33,7 @@ func TestRootsForSettingsRespectsPresetTogglesAndCustomRoots(t *testing.T) {
 	s.Presets.BuildCaches = true
 	s.CustomRoots = []string{"~/CustomMedia", customDir}
 
-	roots := RootsForSettingsWithEnv(home, s, classify.AIEnvConfig{})
+	roots := RootsForSettingsWithEnv(home, s, classify.EnvConfig{})
 	want := []string{gradleDir, customDir}
 	if !reflect.DeepEqual(roots, want) {
 		t.Fatalf("RootsForSettingsWithEnv = %v, want %v", roots, want)
@@ -58,9 +58,11 @@ func TestRootsForSettingsWithEnvAIModelsAndOverviewClassification(t *testing.T) 
 		}
 	}
 
-	env := classify.AIEnvConfig{
-		OllamaLaunchctlModels: ollamaOverride,
-		TorchHome:             hfHub, // overlaps HF hub -> deduplicated out
+	env := classify.EnvConfig{
+		AI: classify.AIEnvConfig{
+			OllamaLaunchctlModels: ollamaOverride,
+			TorchHome:             hfHub, // overlaps HF hub -> deduplicated out
+		},
 	}
 
 	s := config.DefaultSettings(home)
@@ -74,7 +76,7 @@ func TestRootsForSettingsWithEnvAIModelsAndOverviewClassification(t *testing.T) 
 
 	obs, err := Overview(context.Background(), roots, Options{
 		HomeDir: home,
-		AIEnv:   &env,
+		Env:     &env,
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("Overview: %v", err)
@@ -106,7 +108,7 @@ func TestRootsForSettingsWithEnvAIModelsAndOverviewClassification(t *testing.T) 
 		HomeDir:      home,
 		IncludeFiles: true,
 		MinFileBytes: 1,
-		AIEnv:        &env,
+		Env:          &env,
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("InspectRoot(hfHub): %v", err)
@@ -179,7 +181,7 @@ func TestContainerRuntimesSparseLogicalVsAllocatedAndOrbStackMount(t *testing.T)
 
 	s := config.DefaultSettings(home)
 	s.Presets = config.PresetToggles{Docker: true, Simulators: true}
-	roots := RootsForSettingsWithEnv(home, s, classify.AIEnvConfig{})
+	roots := RootsForSettingsWithEnv(home, s, classify.EnvConfig{})
 
 	rootSet := make(map[string]bool, len(roots))
 	for _, r := range roots {
@@ -318,7 +320,7 @@ func TestPackageStoresAndAgentWorktreesOverviewGuardrails(t *testing.T) {
 
 	s := config.DefaultSettings(home)
 	s.Presets = config.PresetToggles{PackageStores: true, AgentWorktrees: true}
-	roots := RootsForSettingsWithEnv(home, s, classify.AIEnvConfig{})
+	roots := RootsForSettingsWithEnv(home, s, classify.EnvConfig{})
 
 	rootSet := make(map[string]bool, len(roots))
 	for _, r := range roots {

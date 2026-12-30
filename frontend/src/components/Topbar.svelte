@@ -9,6 +9,7 @@
     volumeInfo: VolumeInfo | null;
     quarantineCount: number;
     quarantineBytes: number;
+    historyCount: number;
     isScanning: boolean;
     hasScanned: boolean;
     resolvedTheme: ThemeMode;
@@ -24,6 +25,7 @@
     volumeInfo,
     quarantineCount,
     quarantineBytes,
+    historyCount,
     isScanning,
     hasScanned,
     resolvedTheme,
@@ -92,6 +94,19 @@
         {t("topbar.tabQuarantine")}
         <span class="count-pill" class:has-items={quarantineCount > 0}>
           {quarantinePillText}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === "history"}
+        class="seg-btn"
+        class:active={activeTab === "history"}
+        onclick={() => onSelectTab("history")}
+      >
+        {t("topbar.tabHistory")}
+        <span class="count-pill">
+          {historyCount}
         </span>
       </button>
       <button

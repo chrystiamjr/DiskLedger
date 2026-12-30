@@ -25,9 +25,24 @@ function runCmd(cmd, args, cwd) {
   });
 }
 
-function measureGoCoverage(worktreeDir, outDir) {
+function readValidationPolicy(repoRoot) {
+  const policyPath = join(repoRoot, ".github", "validation-policy.json");
+  if (!existsSync(policyPath)) {
+    return {
+      goPackages: "./internal/...",
+      frontendDir: "frontend"
+    };
+  }
+  const policy = JSON.parse(readFileSync(policyPath, "utf8"));
+  return {
+    goPackages: policy?.scopes?.go_core?.packages || "./internal/...",
+    frontendDir: policy?.scopes?.frontend_lib?.directory || "frontend"
+  };
+}
+
+function measureGoCoverage(worktreeDir, outDir, goPackages) {
   const coverPath = join(outDir, "baseline-go-coverage.out");
-  runCmd("go", ["test", "-count=1", `-coverprofile=${coverPath}`, "./internal/..."], worktreeDir);
+  runCmd("go", ["test", "-count=1", `-coverprofile=${coverPath}`, goPackages], worktreeDir);
   const funcOut = runCmd("go", ["tool", "cover", "-func", coverPath], worktreeDir);
   const pct = parseGoCoverTotal(funcOut);
   if (pct == null) {
@@ -36,8 +51,8 @@ function measureGoCoverage(worktreeDir, outDir) {
   return { comparable: true, statements_pct: pct };
 }
 
-function measureFrontendCoverage(worktreeDir) {
-  const feDir = join(worktreeDir, "frontend");
+function measureFrontendCoverage(worktreeDir, frontendDir) {
+  const feDir = join(worktreeDir, frontendDir);
   const pkgPath = join(feDir, "package.json");
   if (!existsSync(pkgPath)) {
     return { comparable: false, reason: "baseline has no frontend/package.json" };
@@ -94,9 +109,10 @@ function main() {
     scopes: {}
   };
 
+  const policyScopes = readValidationPolicy(process.cwd());
   try {
-    report.scopes.go_core = measureGoCoverage(worktreeDir, reportsDir);
-    report.scopes.frontend_lib = measureFrontendCoverage(worktreeDir);
+    report.scopes.go_core = measureGoCoverage(worktreeDir, reportsDir, policyScopes.goPackages);
+    report.scopes.frontend_lib = measureFrontendCoverage(worktreeDir, policyScopes.frontendDir);
   } finally {
     try {
       runCmd("git", ["worktree", "remove", "--force", worktreeDir], process.cwd());

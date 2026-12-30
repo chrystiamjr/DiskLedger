@@ -107,7 +107,7 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 			"/Users/alice/.cache/huggingface",
 		}
 		for _, p := range paths {
-			res := PathWithEnv(p, home, AIEnvConfig{})
+			res := PathWithEnvConfig(p, home, EnvConfig{})
 			if res.Category != AIModels {
 				t.Errorf("Path(%q).Category = %q, want %q", p, res.Category, AIModels)
 			}
@@ -125,7 +125,7 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 	})
 
 	t.Run("Ollama default vs launchctl override", func(t *testing.T) {
-		defRes := PathWithEnv("/Users/alice/.ollama/models/blobs/sha256-1", home, AIEnvConfig{})
+		defRes := PathWithEnvConfig("/Users/alice/.ollama/models/blobs/sha256-1", home, EnvConfig{})
 		if defRes.Category != AIModels || defRes.HintKey != "hint.ai_ollama" {
 			t.Fatalf("default Ollama = %+v", defRes)
 		}
@@ -134,8 +134,8 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 			t.Fatalf("default Ollama commands = %v, want %v", defRes.GuidedCommands, wantDefaultCmds)
 		}
 
-		overrideEnv := AIEnvConfig{OllamaLaunchctlModels: "/Volumes/Data/ollama-models"}
-		ovRes := PathWithEnv("/Volumes/Data/ollama-models/manifests/registry", home, overrideEnv)
+		overrideEnv := EnvConfig{AI: AIEnvConfig{OllamaLaunchctlModels: "/Volumes/Data/ollama-models"}}
+		ovRes := PathWithEnvConfig("/Volumes/Data/ollama-models/manifests/registry", home, overrideEnv)
 		if ovRes.Category != AIModels || ovRes.HintKey != "hint.ai_ollama_override" {
 			t.Fatalf("override Ollama = %+v", ovRes)
 		}
@@ -145,7 +145,7 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 		}
 
 		// Default path should also surface override alert when launchctl points elsewhere.
-		defaultWithLaunchctl := PathWithEnv("/Users/alice/.ollama/models", home, overrideEnv)
+		defaultWithLaunchctl := PathWithEnvConfig("/Users/alice/.ollama/models", home, overrideEnv)
 		if defaultWithLaunchctl.HintKey != "hint.ai_ollama_override" {
 			t.Fatalf("expected hint.ai_ollama_override when launchctl differs, got %+v", defaultWithLaunchctl)
 		}
@@ -156,7 +156,7 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 			"/Users/alice/.lmstudio/models/lmstudio-community/model.gguf",
 			"/Users/alice/.cache/lm-studio/models/model.gguf",
 		} {
-			res := PathWithEnv(p, home, AIEnvConfig{})
+			res := PathWithEnvConfig(p, home, EnvConfig{})
 			if res.Category != AIModels || res.HintKey != "hint.ai_lmstudio" || res.GuidedCommand != "lms ls" {
 				t.Fatalf("LM Studio path %q = %+v", p, res)
 			}
@@ -164,37 +164,39 @@ func TestPathWithEnvClassifiesAIModelsAndPrecedence(t *testing.T) {
 	})
 
 	t.Run("PyTorch and MLX caches", func(t *testing.T) {
-		torchRes := PathWithEnv("/Users/alice/.cache/torch/hub/checkpoints/resnet.pth", home, AIEnvConfig{})
+		torchRes := PathWithEnvConfig("/Users/alice/.cache/torch/hub/checkpoints/resnet.pth", home, EnvConfig{})
 		if torchRes.Category != AIModels || torchRes.HintKey != "hint.ai_pytorch" {
 			t.Fatalf("PyTorch default = %+v", torchRes)
 		}
 
-		customTorch := PathWithEnv("/data/torch/hub", home, AIEnvConfig{TorchHome: "/data/torch"})
+		customTorch := PathWithEnvConfig("/data/torch/hub", home, EnvConfig{AI: AIEnvConfig{TorchHome: "/data/torch"}})
 		if customTorch.Category != AIModels || customTorch.HintKey != "hint.ai_pytorch" {
 			t.Fatalf("TORCH_HOME override = %+v", customTorch)
 		}
 
 		// Overlapping TORCH_HOME == HF_HUB_CACHE must classify as Hugging Face (stricter protection).
-		overlapRes := PathWithEnv("/data/shared/models", home, AIEnvConfig{
-			HFHubCache: "/data/shared",
-			TorchHome:  "/data/shared",
+		overlapRes := PathWithEnvConfig("/data/shared/models", home, EnvConfig{
+			AI: AIEnvConfig{
+				HFHubCache: "/data/shared",
+				TorchHome:  "/data/shared",
+			},
 		})
 		if overlapRes.HintKey != "hint.ai_huggingface" {
 			t.Fatalf("expected HF precedence over TORCH_HOME overlap, got %+v", overlapRes)
 		}
 
-		mlxRes := PathWithEnv("/Users/alice/.cache/mlx/model", home, AIEnvConfig{})
+		mlxRes := PathWithEnvConfig("/Users/alice/.cache/mlx/model", home, EnvConfig{})
 		if mlxRes.Category != AIModels || mlxRes.HintKey != "hint.ai_pytorch" || mlxRes.GuidedCommand != "hf cache ls" {
 			t.Fatalf("MLX cache = %+v", mlxRes)
 		}
 	})
 
 	t.Run("git metadata and system paths keep highest precedence", func(t *testing.T) {
-		gitInHF := PathWithEnv("/Users/alice/.cache/huggingface/hub/.git", home, AIEnvConfig{})
+		gitInHF := PathWithEnvConfig("/Users/alice/.cache/huggingface/hub/.git", home, EnvConfig{})
 		if gitInHF.Category != RepositoryMetadata {
 			t.Fatalf(".git must keep RepositoryMetadata precedence, got %+v", gitInHF)
 		}
-		sysOverride := PathWithEnv("/System/Library/CoreServices", home, AIEnvConfig{OllamaModels: "/System"})
+		sysOverride := PathWithEnvConfig("/System/Library/CoreServices", home, EnvConfig{AI: AIEnvConfig{OllamaModels: "/System"}})
 		if sysOverride.Category != System {
 			t.Fatalf("/System must keep System precedence, got %+v", sysOverride)
 		}
@@ -228,5 +230,25 @@ func TestResolveAIEnvReadsProcessEnvAndLaunchctlFn(t *testing.T) {
 	})
 	if env.OllamaLaunchctlModels != filepath.Join(home, "ollama-launchctl") {
 		t.Fatalf("OllamaLaunchctlModels = %q", env.OllamaLaunchctlModels)
+	}
+
+	unified := EnvConfig{
+		AI: AIEnvConfig{
+			OllamaModels: "${HOME}/ollama-env",
+			TorchHome:    "relative/ignored",
+		},
+		Packages: PackageStoreEnvConfig{
+			UVCacheDir: "~/uv-cache",
+		},
+	}.Normalize(home)
+	if unified.AI.OllamaModels != filepath.Join(home, "ollama-env") || unified.AI.TorchHome != "" {
+		t.Fatalf("EnvConfig.Normalize AI = %+v", unified.AI)
+	}
+	if unified.Packages.UVCacheDir != filepath.Join(home, "uv-cache") {
+		t.Fatalf("EnvConfig.Normalize Packages = %+v", unified.Packages)
+	}
+	resolved := unified.ResolveSymlinks()
+	if resolved.AI.OllamaModels == "" || resolved.Packages.UVCacheDir == "" {
+		t.Fatalf("EnvConfig.ResolveSymlinks cleared non-existent paths: %+v", resolved)
 	}
 }

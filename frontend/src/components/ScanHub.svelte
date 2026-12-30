@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { formatBinaryBytes, formatElapsed, shortenHomePath } from "../lib/format";
+  import { countEnabledScanPresets } from "../lib/areaList";
+  import { formatBinaryBytes, formatElapsed } from "../lib/format";
+  import { shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, ProgressEvent, Settings, VolumeInfo } from "../lib/types";
 
@@ -72,23 +74,12 @@
 
   let activeGroupsSummary = $derived.by(() => {
     if (!settings) return t("hub.defaultSummary");
-    const p = settings.presets;
-    const enabledCount = [
-      p.docker,
-      p.simulators,
-      p.aiModels,
-      p.packageStores,
-      p.agentWorktrees,
-      p.applications,
-      p.buildCaches,
-      p.userCaches,
-      p.personalFolders
-    ].filter(Boolean).length;
+    const enabledCount = countEnabledScanPresets(settings.presets);
     const extrasCount = settings.customRoots.length;
     const extras = extrasCount > 0 ? t("hub.groupsExtras", { count: extrasCount }) : "";
     const parts: string[] = [];
     parts.push(t("hub.groupsSummary", { count: enabledCount, extras }));
-    if (p.hprofDumps) parts.push(t("hub.dumpsSummary"));
+    if (settings.presets.hprofDumps) parts.push(t("hub.dumpsSummary"));
     parts.push(`${settings.budgetSeconds}s`);
     parts.push(t("hub.depthShort", { depth: settings.overviewDepth }));
     parts.push(t("hub.largeShort", { mib: settings.largeFileMiB }));

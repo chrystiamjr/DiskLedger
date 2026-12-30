@@ -1,8 +1,11 @@
 package classify
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
+
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 // Category identifies a storage area classification for macOS disk diagnostics.
@@ -33,6 +36,47 @@ const (
 	RiskLow    Risk = "low"
 )
 
+// EnvConfig holds resolved environment overrides for all external ecosystems
+// (AI/LLM model stores and modern package stores) so callers resolve env once.
+type EnvConfig struct {
+	AI       AIEnvConfig
+	Packages PackageStoreEnvConfig
+}
+
+// ResolveEnv resolves AI/LLM (including launchctl override lookup) and modern
+// package store environment overrides once for a scan or stage operation.
+func ResolveEnv(ctx context.Context, homeDir string, launchctlFn LaunchctlLookupFunc) EnvConfig {
+	return EnvConfig{
+		AI:       ResolveAIEnv(ctx, homeDir, launchctlFn),
+		Packages: ResolveProcessPackageStoreEnv(homeDir),
+	}
+}
+
+// ResolveProcessEnv resolves ecosystem overrides from process environment variables only.
+func ResolveProcessEnv(homeDir string) EnvConfig {
+	return EnvConfig{
+		AI:       ResolveProcessAIEnv(homeDir),
+		Packages: ResolveProcessPackageStoreEnv(homeDir),
+	}
+}
+
+// Normalize expands home prefixes and drops non-absolute override paths across all ecosystems.
+func (e EnvConfig) Normalize(homeDir string) EnvConfig {
+	cleanHome := cleanHomePath(homeDir)
+	return EnvConfig{
+		AI:       e.AI.Normalize(cleanHome),
+		Packages: e.Packages.Normalize(cleanHome),
+	}
+}
+
+// ResolveSymlinks canonicalizes any existing symlinked override paths across all ecosystems.
+func (e EnvConfig) ResolveSymlinks() EnvConfig {
+	return EnvConfig{
+		AI:       e.AI.ResolveSymlinks(),
+		Packages: e.Packages.ResolveSymlinks(),
+	}
+}
+
 // Result holds classification metadata, review priority, hint, and optional
 // read-only/copy-only inspection commands for external-tool-managed areas.
 type Result struct {
@@ -43,6 +87,9 @@ type Result struct {
 	HintKey        string
 	GuidedCommand  string
 	GuidedCommands []string
+	Guided         *GuidedMatch
+	AI             *AIMatch
+	PackageStore   *PackageStoreMatch
 }
 
 var personalSubdirs = []string{
@@ -65,11 +112,11 @@ var systemPrefixes = []string{
 
 // Path classifies a filesystem path by safety sensitivity and storage category precedence.
 func Path(path, homeDir string) Result {
-	return PathWithEnv(path, homeDir, ResolveProcessAIEnv(homeDir))
+	return PathWithEnvConfig(path, homeDir, ResolveProcessEnv(homeDir))
 }
 
-// PathWithEnv classifies a filesystem path using explicit AI/LLM environment overrides.
-func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
+// PathWithEnvConfig classifies a filesystem path in a single pass using unified ecosystem overrides.
+func PathWithEnvConfig(path, homeDir string, env EnvConfig) Result {
 	cleanPath := filepath.Clean(path)
 	cleanHome := ""
 	if homeDir != "" {
@@ -103,7 +150,7 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	case matchesAnyPrefixDir(cleanPath, systemPrefixes):
 		cat = System
 	case func() bool {
-		aiMatch, matchedAI = MatchAIPathWithEnv(cleanPath, cleanHome, aiEnv)
+		aiMatch, matchedAI = MatchAIPathWithEnv(cleanPath, cleanHome, env.AI)
 		return matchedAI
 	}():
 		cat = AIModels
@@ -116,7 +163,7 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 		guided = guidedMatch.GuidedCommand
 		guidedList = append([]string(nil), guidedMatch.GuidedCommands...)
 	case func() bool {
-		pkgMatch, matchedPkg = MatchPackageStorePath(cleanPath, cleanHome)
+		pkgMatch, matchedPkg = MatchPackageStorePathWithEnv(cleanPath, cleanHome, env.Packages)
 		return matchedPkg
 	}():
 		cat = pkgMatch.Category
@@ -153,15 +200,30 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 	}
 
 	hint, hintKey := hintFor(cleanPath, cat)
-	if matchedGuided && guidedMatch.HintKey != "" {
-		hint = guidedMatch.Hint
-		hintKey = guidedMatch.HintKey
-	} else if matchedAI && aiMatch.HintKey != "" {
-		hint = aiMatch.Hint
-		hintKey = aiMatch.HintKey
-	} else if matchedPkg && pkgMatch.HintKey != "" {
-		hint = pkgMatch.Hint
-		hintKey = pkgMatch.HintKey
+	var guidedPtr *GuidedMatch
+	var aiPtr *AIMatch
+	var pkgPtr *PackageStoreMatch
+	if matchedGuided && (!matchedAI || guidedMatch.Runtime != RuntimeXcodeDerivedData) {
+		gm := guidedMatch
+		guidedPtr = &gm
+		if gm.HintKey != "" {
+			hint = gm.Hint
+			hintKey = gm.HintKey
+		}
+	} else if matchedAI {
+		am := aiMatch
+		aiPtr = &am
+		if am.HintKey != "" {
+			hint = am.Hint
+			hintKey = am.HintKey
+		}
+	} else if matchedPkg {
+		pm := pkgMatch
+		pkgPtr = &pm
+		if pm.HintKey != "" {
+			hint = pm.Hint
+			hintKey = pm.HintKey
+		}
 	}
 	return Result{
 		Category:       cat,
@@ -171,6 +233,9 @@ func PathWithEnv(path, homeDir string, aiEnv AIEnvConfig) Result {
 		HintKey:        hintKey,
 		GuidedCommand:  guided,
 		GuidedCommands: guidedList,
+		Guided:         guidedPtr,
+		AI:             aiPtr,
+		PackageStore:   pkgPtr,
 	}
 }
 
@@ -327,7 +392,7 @@ func hasAnySuffix(s string, suffixes ...string) bool {
 }
 
 func hasPrefixDir(cleanPath, dir string) bool {
-	return cleanPath == dir || strings.HasPrefix(cleanPath, dir+"/")
+	return safepath.HasPrefixDir(cleanPath, dir)
 }
 
 func matchesAnyPrefixDir(cleanPath string, dirs []string) bool {

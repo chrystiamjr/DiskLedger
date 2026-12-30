@@ -187,18 +187,13 @@ func runHappyPath(outDir string) (scenarioReport, error) {
 
 	observations := em.snapshotObservations()
 	// Also append direct Docker.raw observation via InspectRoot so UI critical view has file-level row.
-	inspectEm := newCaptureEmitter()
-	inspectApp := bridge.NewAppWithOptions(bridge.Options{
+	if dockerObs, inspErr := runInspectCapture(bridge.Options{
 		HomeDir:      home,
 		StateDir:     stateDir,
 		SettingsPath: settingsPath,
 		VolumePath:   home,
-		Emitter:      inspectEm,
-	})
-	if err := inspectApp.InspectRoot(filepath.Dir(dockerRaw), false, 1, 15); err == nil {
-		if _, waitErr := inspectEm.waitDone(10 * time.Second); waitErr == nil {
-			observations = append(observations, inspectEm.snapshotObservations()...)
-		}
+	}, filepath.Dir(dockerRaw), false, 1); inspErr == nil {
+		observations = append(observations, dockerObs...)
 	}
 
 	staged, err := app.StageToQuarantine([]string{cachePkg})
@@ -231,6 +226,27 @@ func runHappyPath(outDir string) (scenarioReport, error) {
 		return scenarioReport{}, fmt.Errorf("expected empty quarantine after purge, got=%d err=%v", len(remaining), err)
 	}
 
+	// Run a real second FullScan after purge so Scan History & Diff captures genuine reclaimed space.
+	time.Sleep(1100 * time.Millisecond)
+	if err := app.StartFullScan(); err != nil {
+		return scenarioReport{}, fmt.Errorf("second full scan start: %w", err)
+	}
+	done2, err := em.waitDone(15 * time.Second)
+	if err != nil || done2.Cancelled || done2.Error != "" {
+		return scenarioReport{}, fmt.Errorf("second full scan failed: done=%+v err=%v", done2, err)
+	}
+	historyEntries, err := app.ListScanHistory()
+	if err != nil || len(historyEntries) < 2 {
+		return scenarioReport{}, fmt.Errorf("expected >=2 real history entries, got %d err=%v", len(historyEntries), err)
+	}
+	historyDiff, err := app.CompareScans(historyEntries[1].ID, historyEntries[0].ID)
+	if err != nil {
+		return scenarioReport{}, fmt.Errorf("CompareScans failed: %w", err)
+	}
+	if historyDiff.ShrankCount < 1 || historyDiff.MeasuredDelta >= 0 {
+		return scenarioReport{}, fmt.Errorf("expected real diff to record reclaimed space after purge, got %+v", historyDiff)
+	}
+
 	manifestSrc := filepath.Join(stateDir, "quarantine", "manifest.jsonl")
 	if err := copyFileOrEmpty(manifestSrc, filepath.Join(outDir, "manifest.jsonl")); err != nil {
 		return scenarioReport{}, err
@@ -242,6 +258,8 @@ func runHappyPath(outDir string) (scenarioReport, error) {
 		"homeDir":      home,
 		"observations": observations,
 		"quarantine":   remaining,
+		"history":      historyEntries,
+		"historyDiff":  historyDiff,
 	}); err != nil {
 		return scenarioReport{}, err
 	}
@@ -260,10 +278,12 @@ func runHappyPath(outDir string) (scenarioReport, error) {
 		Status:   "passed",
 		Observed: "success",
 		Checks: map[string]any{
-			"scan_observations":    len(observations),
-			"restored_sha256":      restoredHash,
-			"purged_count":         len(purged),
-			"remaining_quarantine": len(remaining),
+			"scan_observations":      len(observations),
+			"restored_sha256":        restoredHash,
+			"purged_count":           len(purged),
+			"remaining_quarantine":   len(remaining),
+			"history_entries":        len(historyEntries),
+			"history_measured_delta": historyDiff.MeasuredDelta,
 		},
 	}
 	if err := writeJSON(filepath.Join(outDir, "report.json"), rep); err != nil {
@@ -441,256 +461,59 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		LaunchctlLookupFn: launchctlStub,
 	})
 
-	_, dockerErr := app.StageToQuarantine([]string{dockerRaw})
-	_, orbErr := app.StageToQuarantine([]string{orbDataImg})
-	_, orbMountErr := app.StageToQuarantine([]string{orbMountDir})
-	_, colimaErr := app.StageToQuarantine([]string{colimaDiffDisk})
-	_, derivedErr := app.StageToQuarantine([]string{filepath.Dir(xcodeDerivedProj)})
-	_, bunErr := app.StageToQuarantine([]string{bunCacheDir})
-	_, dirtyWTErr := app.StageToQuarantine([]string{dirtyWorktreeDir})
-	_, cleanWTErr := app.StageToQuarantine([]string{cleanWorktreeDir})
-	_, gitErr := app.StageToQuarantine([]string{gitDir})
-	_, symlinkErr := app.StageToQuarantine([]string{symlinkFile})
-	_, hfBlobErr := app.StageToQuarantine([]string{hfBlobFile})
-	_, hfModelErr := app.StageToQuarantine([]string{hfModelDir})
-	_, dotCacheErr := app.StageToQuarantine([]string{filepath.Join(home, ".cache")})
-
-	if !errors.Is(dockerErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Docker.raw, got %v", dockerErr)
+	rejectedTargets := []struct {
+		checkKey string
+		label    string
+		path     string
+	}{
+		{"docker_rejected", "Docker.raw", dockerRaw},
+		{"orbstack_disk_rejected", "OrbStack data.img", orbDataImg},
+		{"orbstack_mount_rejected", "~/OrbStack mount", orbMountDir},
+		{"colima_diffdisk_rejected", "Colima diffdisk", colimaDiffDisk},
+		{"xcode_derived_rejected", "Xcode DerivedData", filepath.Dir(xcodeDerivedProj)},
+		{"bun_cache_rejected", "Bun cache", bunCacheDir},
+		{"dirty_worktree_rejected", "dirty worktree", dirtyWorktreeDir},
+		{"clean_worktree_rejected", "clean worktree", cleanWorktreeDir},
+		{"git_rejected", ".git", gitDir},
+		{"symlink_rejected", "symlink", symlinkFile},
+		{"hf_hub_blob_rejected", "HF Hub blob file", hfBlobFile},
+		{"hf_hub_model_rejected", "HF Hub nested model dir", hfModelDir},
+		{"hf_hub_parent_rejected", "parent .cache containing HF Hub", filepath.Join(home, ".cache")},
 	}
-	if !errors.Is(orbErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for OrbStack data.img, got %v", orbErr)
-	}
-	if !errors.Is(orbMountErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for ~/OrbStack mount, got %v", orbMountErr)
-	}
-	if !errors.Is(colimaErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Colima diffdisk, got %v", colimaErr)
-	}
-	if !errors.Is(derivedErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Xcode DerivedData, got %v", derivedErr)
-	}
-	if !errors.Is(bunErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for Bun cache, got %v", bunErr)
-	}
-	if !errors.Is(dirtyWTErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for dirty worktree, got %v", dirtyWTErr)
-	}
-	if !errors.Is(cleanWTErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for clean worktree, got %v", cleanWTErr)
-	}
-	if !errors.Is(gitErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for .git, got %v", gitErr)
-	}
-	if !errors.Is(symlinkErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for symlink, got %v", symlinkErr)
-	}
-	if !errors.Is(hfBlobErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for HF Hub blob file, got %v", hfBlobErr)
-	}
-	if !errors.Is(hfModelErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for HF Hub nested model dir, got %v", hfModelErr)
-	}
-	if !errors.Is(dotCacheErr, quarantine.ErrNotEligible) {
-		return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for parent .cache containing HF Hub, got %v", dotCacheErr)
-	}
-
-	// Verify full scan discovers synthetic AI/LLM caches strictly as guided/non-eligible.
-	aiEm := newCaptureEmitter()
-	aiApp := bridge.NewAppWithOptions(bridge.Options{
-		HomeDir:           home,
-		StateDir:          stateDir,
-		SettingsPath:      settingsPath,
-		VolumePath:        home,
-		Emitter:           aiEm,
-		LaunchctlLookupFn: launchctlStub,
-	})
-	aiSettings := config.DefaultSettings(home)
-	aiSettings.Presets = config.PresetToggles{AIModels: true}
-	if _, err := aiApp.SaveSettings(aiSettings); err != nil {
-		return scenarioReport{}, err
-	}
-	if err := aiApp.StartFullScan(); err != nil {
-		return scenarioReport{}, err
-	}
-	aiDone, err := aiEm.waitDone(15 * time.Second)
-	if err != nil || aiDone.Error != "" || aiDone.Cancelled {
-		return scenarioReport{}, fmt.Errorf("AI radar full scan failed: done=%+v err=%v", aiDone, err)
-	}
-	aiObservations := aiEm.snapshotObservations()
-	if len(aiObservations) < 5 {
-		return scenarioReport{}, fmt.Errorf("expected >=5 AI observations, got %d", len(aiObservations))
-	}
-	for _, obs := range aiObservations {
-		if obs.Category != classify.AIModels || obs.ActionMode != policy.ModeGuided || obs.Eligible {
-			return scenarioReport{}, fmt.Errorf("AI observation violated read-only/guided guardrail: %+v", obs)
+	rejectedChecks := make(map[string]bool, len(rejectedTargets))
+	for _, tc := range rejectedTargets {
+		_, stageErr := app.StageToQuarantine([]string{tc.path})
+		if !errors.Is(stageErr, quarantine.ErrNotEligible) {
+			return scenarioReport{}, fmt.Errorf("expected ErrNotEligible for %s, got %v", tc.label, stageErr)
 		}
+		rejectedChecks[tc.checkKey] = true
 	}
 
-	// Verify drill-down inside HF Hub keeps nested children guided/non-eligible.
-	hfDrillEm := newCaptureEmitter()
-	hfDrillApp := bridge.NewAppWithOptions(bridge.Options{
-		HomeDir:           home,
-		StateDir:          stateDir,
-		SettingsPath:      settingsPath,
-		VolumePath:        home,
-		Emitter:           hfDrillEm,
-		LaunchctlLookupFn: launchctlStub,
-	})
-	if err := hfDrillApp.InspectRoot(hfHubDir, true, 1, 15); err != nil {
+	// Verify full scan discovers synthetic AI/LLM, container/Xcode, and package-store/worktree fixtures safely.
+	aiObservations, hfDrillObservations, err := verifyAIScan(home, stateDir, settingsPath, hfHubDir, launchctlStub)
+	if err != nil {
 		return scenarioReport{}, err
 	}
-	if _, err := hfDrillEm.waitDone(10 * time.Second); err != nil {
+	runtimeObservations, err := verifyRuntimeScan(home, stateDir, settingsPath)
+	if err != nil {
 		return scenarioReport{}, err
 	}
-	hfDrillObservations := hfDrillEm.snapshotObservations()
-	if len(hfDrillObservations) == 0 {
-		return scenarioReport{}, errors.New("expected non-empty HF Hub drill-down observations")
-	}
-	for _, child := range hfDrillObservations {
-		if child.ActionMode != policy.ModeGuided || child.Eligible {
-			return scenarioReport{}, fmt.Errorf("HF Hub child violated no-partial-quarantine guardrail: %+v", child)
-		}
+	pkgObservations, err := verifyPackageStoreScan(home, stateDir, settingsPath, cleanWorktreeDir, dirtyWorktreeDir)
+	if err != nil {
+		return scenarioReport{}, err
 	}
 
-	// Verify full scan discovers synthetic container runtimes (Docker, OrbStack, ~/OrbStack 0-byte mount, Colima)
-	// and Xcode (CoreSimulator, DerivedData) strictly read-only / guided with sparse logical vs allocated metrics.
-	runtimeEm := newCaptureEmitter()
-	runtimeApp := bridge.NewAppWithOptions(bridge.Options{
+	remaining, collisionErr, conflictBody, err := verifyRestoreCollision(app, eligibleFile)
+	if err != nil {
+		return scenarioReport{}, err
+	}
+
+	observations, _ := runInspectCapture(bridge.Options{
 		HomeDir:      home,
 		StateDir:     stateDir,
 		SettingsPath: settingsPath,
 		VolumePath:   home,
-		Emitter:      runtimeEm,
-	})
-	runtimeSettings := config.DefaultSettings(home)
-	runtimeSettings.Presets = config.PresetToggles{Docker: true, Simulators: true}
-	if _, err := runtimeApp.SaveSettings(runtimeSettings); err != nil {
-		return scenarioReport{}, err
-	}
-	if err := runtimeApp.StartFullScan(); err != nil {
-		return scenarioReport{}, err
-	}
-	runtimeDone, err := runtimeEm.waitDone(15 * time.Second)
-	if err != nil || runtimeDone.Error != "" || runtimeDone.Cancelled {
-		return scenarioReport{}, fmt.Errorf("container/xcode scan failed: done=%+v err=%v", runtimeDone, err)
-	}
-	runtimeObservations := runtimeEm.snapshotObservations()
-	foundOrbMountZero := false
-	foundOrbSparse := false
-	for _, obs := range runtimeObservations {
-		if obs.Eligible {
-			return scenarioReport{}, fmt.Errorf("container/xcode observation unexpectedly eligible: %+v", obs)
-		}
-		if obs.HintKey == "hint.orbstack_mount" {
-			if obs.Kind != "mount" || obs.Status != scanner.StatusSkippedMount || obs.AllocatedBytes == nil || *obs.AllocatedBytes != 0 {
-				return scenarioReport{}, fmt.Errorf("~/OrbStack observation violated 0-byte mount contract: %+v", obs)
-			}
-			foundOrbMountZero = true
-		}
-		if obs.HintKey == "hint.orbstack_disk" {
-			if obs.LogicalBytes == nil || obs.AllocatedBytes == nil || *obs.LogicalBytes <= *obs.AllocatedBytes {
-				return scenarioReport{}, fmt.Errorf("OrbStack disk expected logical > allocated: %+v", obs)
-			}
-			foundOrbSparse = true
-		}
-	}
-	if !foundOrbMountZero || !foundOrbSparse {
-		return scenarioReport{}, fmt.Errorf("missing expected OrbStack observations: mount=%v sparse=%v", foundOrbMountZero, foundOrbSparse)
-	}
-
-	// Verify full scan discovers ENV-54 modern package stores + clean/dirty agent worktrees safely.
-	pkgEm := newCaptureEmitter()
-	pkgApp := bridge.NewAppWithOptions(bridge.Options{
-		HomeDir:      home,
-		StateDir:     stateDir,
-		SettingsPath: settingsPath,
-		VolumePath:   home,
-		Emitter:      pkgEm,
-		WorktreeStatusFn: func(_ context.Context, dir string) classify.WorktreeState {
-			if dir == cleanWorktreeDir {
-				return classify.WorktreeClean
-			}
-			if dir == dirtyWorktreeDir {
-				return classify.WorktreeDirty
-			}
-			return classify.WorktreeUnknown
-		},
-	})
-	pkgSettings := config.DefaultSettings(home)
-	pkgSettings.Presets = config.PresetToggles{PackageStores: true, AgentWorktrees: true}
-	if _, err := pkgApp.SaveSettings(pkgSettings); err != nil {
-		return scenarioReport{}, err
-	}
-	if err := pkgApp.StartFullScan(); err != nil {
-		return scenarioReport{}, err
-	}
-	pkgDone, err := pkgEm.waitDone(15 * time.Second)
-	if err != nil || pkgDone.Error != "" || pkgDone.Cancelled {
-		return scenarioReport{}, fmt.Errorf("package stores/worktrees scan failed: done=%+v err=%v", pkgDone, err)
-	}
-	pkgObservations := pkgEm.snapshotObservations()
-	foundDirtyWT := false
-	foundCleanWT := false
-	foundBun := false
-	for _, obs := range pkgObservations {
-		if obs.Eligible {
-			return scenarioReport{}, fmt.Errorf("ENV-54 observation unexpectedly eligible: %+v", obs)
-		}
-		if obs.HintKey == "hint.pkg_bun" {
-			foundBun = true
-		}
-		if obs.HintKey == "hint.worktree_dirty" {
-			if obs.ActionMode != policy.ModeReadOnly || len(obs.GuidedCommands) != 0 {
-				return scenarioReport{}, fmt.Errorf("dirty worktree violated fail-closed guardrail: %+v", obs)
-			}
-			foundDirtyWT = true
-		}
-		if obs.HintKey == "hint.worktree_clean" {
-			if obs.ActionMode != policy.ModeGuided || len(obs.GuidedCommands) == 0 {
-				return scenarioReport{}, fmt.Errorf("clean worktree missing guided commands: %+v", obs)
-			}
-			foundCleanWT = true
-		}
-	}
-	if !foundBun || !foundDirtyWT || !foundCleanWT {
-		return scenarioReport{}, fmt.Errorf("missing ENV-54 observations: bun=%v dirty=%v clean=%v", foundBun, foundDirtyWT, foundCleanWT)
-	}
-
-	// Stage eligible file, recreate original path with new content, and verify Restore refuses overwrite.
-	staged, err := app.StageToQuarantine([]string{eligibleFile})
-	if err != nil || len(staged) != 1 {
-		return scenarioReport{}, fmt.Errorf("stage eligibleFile failed: %v", err)
-	}
-	if err := os.WriteFile(eligibleFile, []byte("new-conflicting-content"), 0o644); err != nil {
-		return scenarioReport{}, err
-	}
-	_, collisionErr := app.RestoreFromQuarantine(staged[0].ID)
-	if !errors.Is(collisionErr, quarantine.ErrDestinationExists) {
-		return scenarioReport{}, fmt.Errorf("expected ErrDestinationExists on restore collision, got %v", collisionErr)
-	}
-
-	conflictBody, err := os.ReadFile(eligibleFile)
-	if err != nil || string(conflictBody) != "new-conflicting-content" {
-		return scenarioReport{}, fmt.Errorf("conflicting destination was altered: %q err=%v", string(conflictBody), err)
-	}
-	remaining, err := app.ListQuarantine()
-	if err != nil || len(remaining) != 1 || remaining[0].Status != quarantine.StatusStaged {
-		return scenarioReport{}, fmt.Errorf("staged entry should remain safe after collision: %+v err=%v", remaining, err)
-	}
-
-	inspectEm := newCaptureEmitter()
-	inspectApp := bridge.NewAppWithOptions(bridge.Options{
-		HomeDir:      home,
-		StateDir:     stateDir,
-		SettingsPath: settingsPath,
-		VolumePath:   home,
-		Emitter:      inspectEm,
-	})
-	if err := inspectApp.InspectRoot(filepath.Dir(dockerRaw), false, 1, 15); err == nil {
-		_, _ = inspectEm.waitDone(10 * time.Second)
-	}
-	observations := inspectEm.snapshotObservations()
+	}, filepath.Dir(dockerRaw), false, 1)
 
 	manifestSrc := filepath.Join(stateDir, "quarantine", "manifest.jsonl")
 	if err := copyFileOrEmpty(manifestSrc, filepath.Join(outDir, "manifest.jsonl")); err != nil {
@@ -728,33 +551,211 @@ func runBadPath(outDir string) (scenarioReport, error) {
 		return scenarioReport{}, err
 	}
 
+	checks := map[string]any{
+		"hf_hub_partial_rejected":     rejectedChecks["hf_hub_blob_rejected"] && rejectedChecks["hf_hub_model_rejected"],
+		"ai_radar_observations":       len(aiObservations),
+		"runtime_guided_observations": len(runtimeObservations),
+		"pkg_worktree_observations":   len(pkgObservations),
+		"restore_collision_rejected":  errors.Is(collisionErr, quarantine.ErrDestinationExists),
+	}
+	for k, v := range rejectedChecks {
+		if k != "hf_hub_blob_rejected" && k != "hf_hub_model_rejected" {
+			checks[k] = v
+		}
+	}
+
 	rep := scenarioReport{
 		ID:       "bad-path",
 		Status:   "passed",
 		Observed: "rejected_protected",
-		Checks: map[string]any{
-			"docker_rejected":             errors.Is(dockerErr, quarantine.ErrNotEligible),
-			"orbstack_disk_rejected":      errors.Is(orbErr, quarantine.ErrNotEligible),
-			"orbstack_mount_rejected":     errors.Is(orbMountErr, quarantine.ErrNotEligible),
-			"colima_diffdisk_rejected":    errors.Is(colimaErr, quarantine.ErrNotEligible),
-			"xcode_derived_rejected":      errors.Is(derivedErr, quarantine.ErrNotEligible),
-			"bun_cache_rejected":          errors.Is(bunErr, quarantine.ErrNotEligible),
-			"dirty_worktree_rejected":     errors.Is(dirtyWTErr, quarantine.ErrNotEligible),
-			"clean_worktree_rejected":     errors.Is(cleanWTErr, quarantine.ErrNotEligible),
-			"git_rejected":                errors.Is(gitErr, quarantine.ErrNotEligible),
-			"symlink_rejected":            errors.Is(symlinkErr, quarantine.ErrNotEligible),
-			"hf_hub_partial_rejected":     errors.Is(hfBlobErr, quarantine.ErrNotEligible) && errors.Is(hfModelErr, quarantine.ErrNotEligible),
-			"hf_hub_parent_rejected":      errors.Is(dotCacheErr, quarantine.ErrNotEligible),
-			"ai_radar_observations":       len(aiObservations),
-			"runtime_guided_observations": len(runtimeObservations),
-			"pkg_worktree_observations":   len(pkgObservations),
-			"restore_collision_rejected":  errors.Is(collisionErr, quarantine.ErrDestinationExists),
-		},
+		Checks:   checks,
 	}
 	if err := writeJSON(filepath.Join(outDir, "report.json"), rep); err != nil {
 		return scenarioReport{}, err
 	}
 	return rep, nil
+}
+
+func runInspectCapture(opts bridge.Options, root string, includeFiles bool, minFileMiB int) ([]scanner.Observation, error) {
+	em := newCaptureEmitter()
+	opts.Emitter = em
+	app := bridge.NewAppWithOptions(opts)
+	if err := app.InspectRoot(root, includeFiles, minFileMiB, 15); err != nil {
+		return nil, err
+	}
+	if _, err := em.waitDone(10 * time.Second); err != nil {
+		return nil, err
+	}
+	return em.snapshotObservations(), nil
+}
+
+func runFullScanCapture(opts bridge.Options, presets config.PresetToggles) ([]scanner.Observation, error) {
+	em := newCaptureEmitter()
+	opts.Emitter = em
+	app := bridge.NewAppWithOptions(opts)
+	s := config.DefaultSettings(opts.HomeDir)
+	s.Presets = presets
+	if _, err := app.SaveSettings(s); err != nil {
+		return nil, err
+	}
+	if err := app.StartFullScan(); err != nil {
+		return nil, err
+	}
+	done, err := em.waitDone(15 * time.Second)
+	if err != nil || done.Error != "" || done.Cancelled {
+		return nil, fmt.Errorf("full scan failed: done=%+v err=%v", done, err)
+	}
+	return em.snapshotObservations(), nil
+}
+
+func verifyAIScan(
+	home, stateDir, settingsPath, hfHubDir string,
+	launchctlStub classify.LaunchctlLookupFunc,
+) ([]scanner.Observation, []scanner.Observation, error) {
+	aiObservations, err := runFullScanCapture(bridge.Options{
+		HomeDir:           home,
+		StateDir:          stateDir,
+		SettingsPath:      settingsPath,
+		VolumePath:        home,
+		LaunchctlLookupFn: launchctlStub,
+	}, config.PresetToggles{AIModels: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("AI radar %w", err)
+	}
+	if len(aiObservations) < 5 {
+		return nil, nil, fmt.Errorf("expected >=5 AI observations, got %d", len(aiObservations))
+	}
+	for _, obs := range aiObservations {
+		if obs.Category != classify.AIModels || obs.ActionMode != policy.ModeGuided || obs.Eligible {
+			return nil, nil, fmt.Errorf("AI observation violated read-only/guided guardrail: %+v", obs)
+		}
+	}
+
+	hfDrillObservations, err := runInspectCapture(bridge.Options{
+		HomeDir:           home,
+		StateDir:          stateDir,
+		SettingsPath:      settingsPath,
+		VolumePath:        home,
+		LaunchctlLookupFn: launchctlStub,
+	}, hfHubDir, true, 1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(hfDrillObservations) == 0 {
+		return nil, nil, errors.New("expected non-empty HF Hub drill-down observations")
+	}
+	for _, child := range hfDrillObservations {
+		if child.ActionMode != policy.ModeGuided || child.Eligible {
+			return nil, nil, fmt.Errorf("HF Hub child violated no-partial-quarantine guardrail: %+v", child)
+		}
+	}
+	return aiObservations, hfDrillObservations, nil
+}
+
+func verifyRuntimeScan(home, stateDir, settingsPath string) ([]scanner.Observation, error) {
+	runtimeObservations, err := runFullScanCapture(bridge.Options{
+		HomeDir:      home,
+		StateDir:     stateDir,
+		SettingsPath: settingsPath,
+		VolumePath:   home,
+	}, config.PresetToggles{Docker: true, Simulators: true})
+	if err != nil {
+		return nil, fmt.Errorf("container/xcode %w", err)
+	}
+	foundOrbMountZero := false
+	foundOrbSparse := false
+	for _, obs := range runtimeObservations {
+		if obs.Eligible {
+			return nil, fmt.Errorf("container/xcode observation unexpectedly eligible: %+v", obs)
+		}
+		if obs.HintKey == "hint.orbstack_mount" {
+			if obs.Kind != "mount" || obs.Status != scanner.StatusSkippedMount || obs.AllocatedBytes == nil || *obs.AllocatedBytes != 0 {
+				return nil, fmt.Errorf("~/OrbStack observation violated 0-byte mount contract: %+v", obs)
+			}
+			foundOrbMountZero = true
+		}
+		if obs.HintKey == "hint.orbstack_disk" {
+			if obs.LogicalBytes == nil || obs.AllocatedBytes == nil || *obs.LogicalBytes <= *obs.AllocatedBytes {
+				return nil, fmt.Errorf("OrbStack disk expected logical > allocated: %+v", obs)
+			}
+			foundOrbSparse = true
+		}
+	}
+	if !foundOrbMountZero || !foundOrbSparse {
+		return nil, fmt.Errorf("missing expected OrbStack observations: mount=%v sparse=%v", foundOrbMountZero, foundOrbSparse)
+	}
+	return runtimeObservations, nil
+}
+
+func verifyPackageStoreScan(home, stateDir, settingsPath, cleanWorktreeDir, dirtyWorktreeDir string) ([]scanner.Observation, error) {
+	pkgObservations, err := runFullScanCapture(bridge.Options{
+		HomeDir:      home,
+		StateDir:     stateDir,
+		SettingsPath: settingsPath,
+		VolumePath:   home,
+		WorktreeStatusFn: func(_ context.Context, dir string) classify.WorktreeState {
+			if dir == cleanWorktreeDir {
+				return classify.WorktreeClean
+			}
+			if dir == dirtyWorktreeDir {
+				return classify.WorktreeDirty
+			}
+			return classify.WorktreeUnknown
+		},
+	}, config.PresetToggles{PackageStores: true, AgentWorktrees: true})
+	if err != nil {
+		return nil, fmt.Errorf("package stores/worktrees %w", err)
+	}
+	foundDirtyWT := false
+	foundCleanWT := false
+	foundBun := false
+	for _, obs := range pkgObservations {
+		if obs.Eligible {
+			return nil, fmt.Errorf("ENV-54 observation unexpectedly eligible: %+v", obs)
+		}
+		if obs.HintKey == "hint.pkg_bun" {
+			foundBun = true
+		}
+		if obs.HintKey == "hint.worktree_dirty" {
+			if obs.ActionMode != policy.ModeReadOnly || len(obs.GuidedCommands) != 0 {
+				return nil, fmt.Errorf("dirty worktree violated fail-closed guardrail: %+v", obs)
+			}
+			foundDirtyWT = true
+		}
+		if obs.HintKey == "hint.worktree_clean" {
+			if obs.ActionMode != policy.ModeGuided || len(obs.GuidedCommands) == 0 {
+				return nil, fmt.Errorf("clean worktree missing guided commands: %+v", obs)
+			}
+			foundCleanWT = true
+		}
+	}
+	if !foundBun || !foundDirtyWT || !foundCleanWT {
+		return nil, fmt.Errorf("missing ENV-54 observations: bun=%v dirty=%v clean=%v", foundBun, foundDirtyWT, foundCleanWT)
+	}
+	return pkgObservations, nil
+}
+
+func verifyRestoreCollision(app *bridge.App, eligibleFile string) ([]quarantine.Entry, error, []byte, error) {
+	staged, err := app.StageToQuarantine([]string{eligibleFile})
+	if err != nil || len(staged) != 1 {
+		return nil, nil, nil, fmt.Errorf("stage eligibleFile failed: %v", err)
+	}
+	if err := os.WriteFile(eligibleFile, []byte("new-conflicting-content"), 0o644); err != nil {
+		return nil, nil, nil, err
+	}
+	_, collisionErr := app.RestoreFromQuarantine(staged[0].ID)
+	if !errors.Is(collisionErr, quarantine.ErrDestinationExists) {
+		return nil, nil, nil, fmt.Errorf("expected ErrDestinationExists on restore collision, got %v", collisionErr)
+	}
+	conflictBody, err := os.ReadFile(eligibleFile)
+	if err != nil || string(conflictBody) != "new-conflicting-content" {
+		return nil, nil, nil, fmt.Errorf("conflicting destination was altered: %q err=%v", string(conflictBody), err)
+	}
+	remaining, err := app.ListQuarantine()
+	if err != nil || len(remaining) != 1 || remaining[0].Status != quarantine.StatusStaged {
+		return nil, nil, nil, fmt.Errorf("staged entry should remain safe after collision: %+v err=%v", remaining, err)
+	}
+	return remaining, collisionErr, conflictBody, nil
 }
 
 func fileExists(path string) bool {

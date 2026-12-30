@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/policy"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
@@ -47,11 +48,12 @@ func TestEndToEndControlledLifecycle(t *testing.T) {
 
 	em := newFakeEmitter()
 	app := NewAppWithOptions(Options{
-		HomeDir:    homeDir,
-		StateDir:   stateDir,
-		ConfigPath: cfgPath,
-		VolumePath: tmp,
-		Emitter:    em,
+		HomeDir:      homeDir,
+		StateDir:     stateDir,
+		ConfigPath:   cfgPath,
+		SettingsPath: filepath.Join(tmp, "settings.json"),
+		VolumePath:   tmp,
+		Emitter:      em,
 		DefaultRootsFn: func(string) []string {
 			return []string{cacheRoot, downloadsRoot}
 		},
@@ -59,13 +61,20 @@ func TestEndToEndControlledLifecycle(t *testing.T) {
 	app.Startup(context.Background())
 	defer app.Shutdown(context.Background())
 
-	// 1. Overview scan across controlled preset roots.
-	if err := app.StartOverview(15); err != nil {
-		t.Fatalf("StartOverview failed: %v", err)
+	s := config.DefaultSettings(homeDir)
+	s.Presets.HprofDumps = false
+	s.OverviewDepth = 0
+	if _, err := app.SaveSettings(s); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	// 1. Full scan across controlled preset roots.
+	if err := app.StartFullScan(); err != nil {
+		t.Fatalf("StartFullScan failed: %v", err)
 	}
 	overviewDone := em.waitForDone(t, 5*time.Second)
-	if overviewDone.Mode != "overview" || overviewDone.Cancelled || overviewDone.Error != "" {
-		t.Fatalf("unexpected overview scan:done: %+v", overviewDone)
+	if overviewDone.Mode != "full" || overviewDone.Cancelled || overviewDone.Error != "" {
+		t.Fatalf("unexpected full scan:done: %+v", overviewDone)
 	}
 	if overviewDone.Count != 2 {
 		t.Fatalf("expected overview count=2, got %d", overviewDone.Count)

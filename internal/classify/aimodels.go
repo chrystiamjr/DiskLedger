@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 // AIProvider identifies the local AI/LLM runtime or model cache ecosystem.
@@ -41,6 +43,31 @@ func (e AIEnvConfig) HasOverrides() bool {
 		e.HFHome != "" ||
 		e.XDGCacheHome != "" ||
 		e.TorchHome != ""
+}
+
+// Normalize expands home prefixes and drops non-absolute override paths.
+func (e AIEnvConfig) Normalize(homeDir string) AIEnvConfig {
+	cleanHome := cleanHomePath(homeDir)
+	return AIEnvConfig{
+		OllamaModels:          expandEnvAbsPath(e.OllamaModels, cleanHome),
+		OllamaLaunchctlModels: expandEnvAbsPath(e.OllamaLaunchctlModels, cleanHome),
+		HFHubCache:            expandEnvAbsPath(e.HFHubCache, cleanHome),
+		HFHome:                expandEnvAbsPath(e.HFHome, cleanHome),
+		XDGCacheHome:          expandEnvAbsPath(e.XDGCacheHome, cleanHome),
+		TorchHome:             expandEnvAbsPath(e.TorchHome, cleanHome),
+	}
+}
+
+// ResolveSymlinks canonicalizes any existing symlinked AI/LLM override paths.
+func (e AIEnvConfig) ResolveSymlinks() AIEnvConfig {
+	return AIEnvConfig{
+		OllamaModels:          resolveSymlinkPath(e.OllamaModels),
+		OllamaLaunchctlModels: resolveSymlinkPath(e.OllamaLaunchctlModels),
+		HFHubCache:            resolveSymlinkPath(e.HFHubCache),
+		HFHome:                resolveSymlinkPath(e.HFHome),
+		XDGCacheHome:          resolveSymlinkPath(e.XDGCacheHome),
+		TorchHome:             resolveSymlinkPath(e.TorchHome),
+	}
 }
 
 // AIRoot describes a discovered local AI/LLM storage path candidate.
@@ -116,7 +143,7 @@ func defaultLaunchctlGetenv(ctx context.Context, key string) string {
 // shared HF/MLX caches are never listed twice.
 func ResolveAIRoots(homeDir string, env AIEnvConfig) []AIRoot {
 	cleanHome := cleanHomePath(homeDir)
-	env = normalizeAIEnv(env, cleanHome)
+	env = env.Normalize(cleanHome)
 
 	seen := make(map[string]struct{})
 	out := make([]AIRoot, 0, 8)
@@ -161,105 +188,42 @@ func ResolveAIRoots(homeDir string, env AIEnvConfig) []AIRoot {
 
 	// 2. Hugging Face Hub (also hosts MLX models by default).
 	hfPaths := make([]string, 0, 4)
-	addHF := func(path string, isOverride bool) {
-		if path == "" {
-			return
+	for _, cand := range hfHubCandidates(cleanHome, env) {
+		if hasOverlap(hfPaths, cand.path) {
+			continue
 		}
-		for _, existing := range hfPaths {
-			if pathsOverlap(existing, path) {
-				return
-			}
-		}
-		hfPaths = append(hfPaths, path)
+		hfPaths = append(hfPaths, cand.path)
 		addUnique(AIRoot{
-			Path:       path,
+			Path:       cand.path,
 			Provider:   AIProviderHuggingFace,
-			IsOverride: isOverride,
+			IsOverride: cand.isOverride,
 		})
-	}
-	if env.HFHubCache != "" {
-		addHF(env.HFHubCache, true)
-	}
-	if env.HFHome != "" {
-		addHF(filepath.Join(env.HFHome, "hub"), true)
-	}
-	if env.XDGCacheHome != "" {
-		addHF(filepath.Join(env.XDGCacheHome, "huggingface", "hub"), true)
-	}
-	if cleanHome != "" {
-		addHF(filepath.Join(cleanHome, ".cache", "huggingface", "hub"), false)
 	}
 
 	// Keep HF home directories as overlap guards when deduplicating PyTorch/MLX.
-	hfGuardPaths := append([]string(nil), hfPaths...)
-	if env.HFHome != "" {
-		hfGuardPaths = append(hfGuardPaths, env.HFHome)
-	}
-	if env.XDGCacheHome != "" {
-		hfGuardPaths = append(hfGuardPaths, filepath.Join(env.XDGCacheHome, "huggingface"))
-	}
-	if cleanHome != "" {
-		hfGuardPaths = append(hfGuardPaths, filepath.Join(cleanHome, ".cache", "huggingface"))
-	}
+	hfGuardPaths := append(append([]string(nil), hfPaths...), hfHomeCandidates(cleanHome, env)...)
 
 	// 3. LM Studio (current ~/.lmstudio/models + legacy ~/.cache/lm-studio).
-	if cleanHome != "" {
+	for _, cand := range lmStudioCandidates(cleanHome, env) {
 		addUnique(AIRoot{
-			Path:     filepath.Join(cleanHome, ".lmstudio", "models"),
-			Provider: AIProviderLMStudio,
-		})
-	}
-	if env.XDGCacheHome != "" {
-		addUnique(AIRoot{
-			Path:       filepath.Join(env.XDGCacheHome, "lm-studio"),
+			Path:       cand.path,
 			Provider:   AIProviderLMStudio,
-			IsOverride: true,
-		})
-	}
-	if cleanHome != "" {
-		addUnique(AIRoot{
-			Path:     filepath.Join(cleanHome, ".cache", "lm-studio"),
-			Provider: AIProviderLMStudio,
+			IsOverride: cand.isOverride,
 		})
 	}
 
 	// 4. PyTorch / MLX (deduplicating any overlap with Hugging Face roots/homes).
 	pytorchPaths := make([]string, 0, 4)
-	addPyTorchMLX := func(path string, isOverride bool) {
-		if path == "" {
-			return
+	for _, cand := range append(pytorchCandidates(cleanHome, env), mlxCandidates(cleanHome, env)...) {
+		if hasOverlap(hfGuardPaths, cand.path) || hasOverlap(pytorchPaths, cand.path) {
+			continue
 		}
-		for _, hf := range hfGuardPaths {
-			if pathsOverlap(hf, path) {
-				return
-			}
-		}
-		for _, existing := range pytorchPaths {
-			if pathsOverlap(existing, path) {
-				return
-			}
-		}
-		pytorchPaths = append(pytorchPaths, path)
+		pytorchPaths = append(pytorchPaths, cand.path)
 		addUnique(AIRoot{
-			Path:       path,
+			Path:       cand.path,
 			Provider:   AIProviderPyTorchMLX,
-			IsOverride: isOverride,
+			IsOverride: cand.isOverride,
 		})
-	}
-	if env.TorchHome != "" {
-		addPyTorchMLX(env.TorchHome, true)
-	}
-	if env.XDGCacheHome != "" {
-		addPyTorchMLX(filepath.Join(env.XDGCacheHome, "torch"), true)
-	}
-	if cleanHome != "" {
-		addPyTorchMLX(filepath.Join(cleanHome, ".cache", "torch"), false)
-	}
-	if env.XDGCacheHome != "" {
-		addPyTorchMLX(filepath.Join(env.XDGCacheHome, "mlx"), true)
-	}
-	if cleanHome != "" {
-		addPyTorchMLX(filepath.Join(cleanHome, ".cache", "mlx"), false)
 	}
 
 	return out
@@ -274,7 +238,7 @@ func MatchAIPath(path, homeDir string) (AIMatch, bool) {
 func MatchAIPathWithEnv(path, homeDir string, env AIEnvConfig) (AIMatch, bool) {
 	cleanPath := filepath.Clean(path)
 	cleanHome := cleanHomePath(homeDir)
-	env = normalizeAIEnv(env, cleanHome)
+	env = env.Normalize(cleanHome)
 
 	// 1. Hugging Face Hub / Home (checked before PyTorch/MLX so shared caches always
 	// receive Hugging Face's strict no-partial-quarantine protection).
@@ -336,31 +300,111 @@ func huggingFaceMatch(isHub bool) AIMatch {
 	}
 }
 
+type aiPathCandidate struct {
+	path       string
+	isOverride bool
+}
+
+func hfHubCandidates(cleanHome string, env AIEnvConfig) []aiPathCandidate {
+	out := make([]aiPathCandidate, 0, 4)
+	if env.HFHubCache != "" {
+		out = append(out, aiPathCandidate{path: env.HFHubCache, isOverride: true})
+	}
+	if env.HFHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(env.HFHome, "hub"), isOverride: true})
+	}
+	if env.XDGCacheHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(env.XDGCacheHome, "huggingface", "hub"), isOverride: true})
+	}
+	if cleanHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(cleanHome, ".cache", "huggingface", "hub")})
+	}
+	return out
+}
+
+func hfHomeCandidates(cleanHome string, env AIEnvConfig) []string {
+	out := make([]string, 0, 3)
+	if env.HFHome != "" {
+		out = append(out, env.HFHome)
+	}
+	if env.XDGCacheHome != "" {
+		out = append(out, filepath.Join(env.XDGCacheHome, "huggingface"))
+	}
+	if cleanHome != "" {
+		out = append(out, filepath.Join(cleanHome, ".cache", "huggingface"))
+	}
+	return out
+}
+
+func lmStudioCandidates(cleanHome string, env AIEnvConfig) []aiPathCandidate {
+	out := make([]aiPathCandidate, 0, 3)
+	if cleanHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(cleanHome, ".lmstudio", "models")})
+	}
+	if env.XDGCacheHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(env.XDGCacheHome, "lm-studio"), isOverride: true})
+	}
+	if cleanHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(cleanHome, ".cache", "lm-studio")})
+	}
+	return out
+}
+
+func pytorchCandidates(cleanHome string, env AIEnvConfig) []aiPathCandidate {
+	out := make([]aiPathCandidate, 0, 3)
+	if env.TorchHome != "" {
+		out = append(out, aiPathCandidate{path: env.TorchHome, isOverride: true})
+	}
+	if env.XDGCacheHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(env.XDGCacheHome, "torch"), isOverride: true})
+	}
+	if cleanHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(cleanHome, ".cache", "torch")})
+	}
+	return out
+}
+
+func mlxCandidates(cleanHome string, env AIEnvConfig) []aiPathCandidate {
+	out := make([]aiPathCandidate, 0, 2)
+	if env.XDGCacheHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(env.XDGCacheHome, "mlx"), isOverride: true})
+	}
+	if cleanHome != "" {
+		out = append(out, aiPathCandidate{path: filepath.Join(cleanHome, ".cache", "mlx")})
+	}
+	return out
+}
+
+func matchesAnyAICandidate(cleanPath string, candidates []aiPathCandidate) bool {
+	for _, cand := range candidates {
+		if hasPrefixDir(cleanPath, cand.path) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOverlap(paths []string, target string) bool {
+	for _, existing := range paths {
+		if safepath.PathsOverlap(existing, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func isHFHubPath(cleanPath, cleanHome string, env AIEnvConfig) bool {
-	if env.HFHubCache != "" && hasPrefixDir(cleanPath, env.HFHubCache) {
-		return true
-	}
-	if env.HFHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.HFHome, "hub")) {
-		return true
-	}
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "huggingface", "hub")) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "huggingface", "hub")) {
+	if matchesAnyAICandidate(cleanPath, hfHubCandidates(cleanHome, env)) {
 		return true
 	}
 	return hasSegment(cleanPath, "huggingface/hub")
 }
 
 func isHFHomePath(cleanPath, cleanHome string, env AIEnvConfig) bool {
-	if env.HFHome != "" && cleanPath == env.HFHome {
-		return true
-	}
-	if env.XDGCacheHome != "" && cleanPath == filepath.Join(env.XDGCacheHome, "huggingface") {
-		return true
-	}
-	if cleanHome != "" && cleanPath == filepath.Join(cleanHome, ".cache", "huggingface") {
-		return true
+	for _, homeCandidate := range hfHomeCandidates(cleanHome, env) {
+		if cleanPath == homeCandidate {
+			return true
+		}
 	}
 	return strings.HasSuffix(cleanPath, "/.cache/huggingface")
 }
@@ -421,38 +465,21 @@ func matchOllamaPath(cleanPath, cleanHome string, env AIEnvConfig) (AIMatch, boo
 }
 
 func isLMStudioPath(cleanPath, cleanHome string, env AIEnvConfig) bool {
-	if cleanHome != "" {
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".lmstudio", "models")) {
-			return true
-		}
-		if hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "lm-studio")) {
-			return true
-		}
-	}
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "lm-studio")) {
+	if matchesAnyAICandidate(cleanPath, lmStudioCandidates(cleanHome, env)) {
 		return true
 	}
 	return hasSegment(cleanPath, ".lmstudio/models") || hasSegment(cleanPath, ".cache/lm-studio")
 }
 
 func isPyTorchPath(cleanPath, cleanHome string, env AIEnvConfig) bool {
-	if env.TorchHome != "" && hasPrefixDir(cleanPath, env.TorchHome) {
-		return true
-	}
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "torch")) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "torch")) {
+	if matchesAnyAICandidate(cleanPath, pytorchCandidates(cleanHome, env)) {
 		return true
 	}
 	return hasSegment(cleanPath, ".cache/torch")
 }
 
 func isMLXCachePath(cleanPath, cleanHome string, env AIEnvConfig) bool {
-	if env.XDGCacheHome != "" && hasPrefixDir(cleanPath, filepath.Join(env.XDGCacheHome, "mlx")) {
-		return true
-	}
-	if cleanHome != "" && hasPrefixDir(cleanPath, filepath.Join(cleanHome, ".cache", "mlx")) {
+	if matchesAnyAICandidate(cleanPath, mlxCandidates(cleanHome, env)) {
 		return true
 	}
 	return hasSegment(cleanPath, ".cache/mlx")
@@ -466,30 +493,10 @@ func cleanHomePath(homeDir string) string {
 	return filepath.Clean(trimmed)
 }
 
-func normalizeAIEnv(env AIEnvConfig, cleanHome string) AIEnvConfig {
-	return AIEnvConfig{
-		OllamaModels:          expandEnvAbsPath(env.OllamaModels, cleanHome),
-		OllamaLaunchctlModels: expandEnvAbsPath(env.OllamaLaunchctlModels, cleanHome),
-		HFHubCache:            expandEnvAbsPath(env.HFHubCache, cleanHome),
-		HFHome:                expandEnvAbsPath(env.HFHome, cleanHome),
-		XDGCacheHome:          expandEnvAbsPath(env.XDGCacheHome, cleanHome),
-		TorchHome:             expandEnvAbsPath(env.TorchHome, cleanHome),
-	}
-}
-
 func expandEnvAbsPath(raw, cleanHome string) string {
-	p := strings.TrimSpace(raw)
+	p := safepath.ExpandHome(raw, cleanHome)
 	if p == "" {
 		return ""
-	}
-	if cleanHome != "" {
-		switch {
-		case p == "~":
-			p = cleanHome
-		case strings.HasPrefix(p, "~/"):
-			p = filepath.Join(cleanHome, p[2:])
-		}
-		p = strings.ReplaceAll(p, "$HOME", cleanHome)
 	}
 	clean := filepath.Clean(p)
 	if !filepath.IsAbs(clean) {
@@ -498,9 +505,12 @@ func expandEnvAbsPath(raw, cleanHome string) string {
 	return clean
 }
 
-func pathsOverlap(a, b string) bool {
-	if a == "" || b == "" {
-		return false
+func resolveSymlinkPath(p string) string {
+	if p == "" {
+		return ""
 	}
-	return hasPrefixDir(a, b) || hasPrefixDir(b, a)
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	return p
 }
