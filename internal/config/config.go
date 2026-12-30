@@ -28,11 +28,7 @@ const (
 // Load reads configPath and overlays its key=value settings onto defaults.
 // A missing file returns defaults with a nil error.
 func Load(configPath, homeDir string) (Config, error) {
-	if homeDir == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			homeDir = h
-		}
-	}
+	homeDir = ResolveHome(homeDir)
 
 	cfg := Config{
 		ScanFolders:      splitNonEmpty(expandHome(defaultScanFolders, homeDir), ":"),

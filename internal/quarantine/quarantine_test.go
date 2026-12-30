@@ -773,6 +773,30 @@ func TestStageUsesInjectedLaunchctlLookupAdapter(t *testing.T) {
 	}
 }
 
+func TestStageBlocksXDGStateLegacyHeapSweeperDir(t *testing.T) {
+	homeDir := t.TempDir()
+	xdgState := filepath.Join(t.TempDir(), "xdg-state")
+	t.Setenv("XDG_STATE_HOME", xdgState)
+
+	stateDir := filepath.Join(xdgState, "diskledger")
+	legacyDir := filepath.Join(xdgState, "heap-sweeper", "quarantine")
+	legacyFile := filepath.Join(legacyDir, "artifact.hprof")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(stateDir, homeDir)
+	if _, err := m.Stage([]string{legacyFile}); !errors.Is(err, ErrNotEligible) {
+		t.Fatalf("Stage(XDG_STATE_HOME/heap-sweeper file) err = %v, want ErrNotEligible", err)
+	}
+	if _, err := os.Stat(legacyFile); err != nil {
+		t.Fatalf("legacy XDG state file must remain untouched: %v", err)
+	}
+}
+
 func readAuditLines(t *testing.T, logPath string) []string {
 	t.Helper()
 	data, err := os.ReadFile(logPath)

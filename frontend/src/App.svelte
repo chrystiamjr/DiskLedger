@@ -99,6 +99,7 @@
   let scanDiff = $state<ScanDiff | null>(null);
   let historyLoading = $state(false);
   let historyError = $state<string | null>(null);
+  let historyReqId = 0;
   let diffReqId = 0;
 
   let exportingReport = $state(false);
@@ -229,19 +230,34 @@
     }
   }
 
+  function maybeLoadActiveHistoryDiff() {
+    if (
+      activeTab === "history" &&
+      historyBeforeId &&
+      historyAfterId &&
+      historyBeforeId !== historyAfterId
+    ) {
+      return loadScanDiff(historyBeforeId, historyAfterId);
+    }
+    return Promise.resolve();
+  }
+
   async function refreshHistory() {
+    const reqId = ++historyReqId;
     historyLoading = true;
     historyError = null;
     try {
       const entries = await fetchScanHistory();
+      if (reqId !== historyReqId) return;
       applyHistoryEntries(entries);
-      if (activeTab === "history" && historyBeforeId && historyAfterId && historyBeforeId !== historyAfterId) {
-        await loadScanDiff(historyBeforeId, historyAfterId);
-      }
+      await maybeLoadActiveHistoryDiff();
     } catch (err) {
+      if (reqId !== historyReqId) return;
       historyError = err instanceof Error ? err.message : String(err);
     } finally {
-      historyLoading = false;
+      if (reqId === historyReqId) {
+        historyLoading = false;
+      }
     }
   }
 
@@ -678,15 +694,9 @@
         quarantineEntries = entries;
       },
       onHistoryUpdated: (entries) => {
+        historyReqId++;
         applyHistoryEntries(entries);
-        if (
-          activeTab === "history" &&
-          historyBeforeId &&
-          historyAfterId &&
-          historyBeforeId !== historyAfterId
-        ) {
-          void loadScanDiff(historyBeforeId, historyAfterId);
-        }
+        void maybeLoadActiveHistoryDiff();
       }
     });
 

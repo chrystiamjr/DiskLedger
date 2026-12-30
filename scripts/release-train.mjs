@@ -150,18 +150,46 @@ export function renderChangelogSection(version, dateIso, sections) {
   return lines.join("\n").trimEnd() + "\n";
 }
 
+function findChangelogSectionRange(lines, version) {
+  const clean = String(version ?? "").replace(/^v/, "");
+  const escaped = clean.replace(/\./g, "\\.");
+  const startRe = new RegExp(`^## \\[${escaped}\\]`);
+  let startIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (startRe.test(lines[i])) {
+      startIdx = i;
+      break;
+    }
+  }
+  if (startIdx === -1) return null;
+  let endIdx = lines.length;
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    if (/^## \[/.test(lines[i])) {
+      endIdx = i;
+      break;
+    }
+  }
+  return { startIdx, endIdx };
+}
+
 export function prependChangelog(existingText, version, dateIso, sections) {
   const newBlock = renderChangelogSection(version, dateIso, sections);
   const text = String(existingText ?? "");
-  const headerMarker = /^## \[/m;
+  const lines = text.split(/\r?\n/);
 
   // Replace existing section for same version idempotently if already present.
-  const escaped = version.replace(/\./g, "\\.");
-  const sameSectionRe = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n[\\s\\S]*?(?=^## \\[|\\Z)`, "m");
-  if (sameSectionRe.test(text)) {
-    return text.replace(sameSectionRe, newBlock + "\n").replace(/\n{3,}/g, "\n\n");
+  const existingRange = findChangelogSectionRange(lines, version);
+  if (existingRange) {
+    const before = lines.slice(0, existingRange.startIdx).join("\n").trimEnd();
+    const after = lines.slice(existingRange.endIdx).join("\n").replace(/^\n+/, "");
+    const parts = [];
+    if (before) parts.push(before);
+    parts.push(newBlock.trimEnd());
+    if (after) parts.push(after.trimEnd());
+    return parts.join("\n\n") + "\n";
   }
 
+  const headerMarker = /^## \[/m;
   const match = text.match(headerMarker);
   if (!match || match.index == null) {
     const base = text.trimEnd();
@@ -179,26 +207,10 @@ export function readTopChangelogVersion(changelogText) {
 }
 
 export function extractChangelogSection(changelogText, version) {
-  const clean = String(version ?? "").replace(/^v/, "");
-  const escaped = clean.replace(/\./g, "\\.");
   const lines = String(changelogText ?? "").split(/\r?\n/);
-  const startRe = new RegExp(`^## \\[${escaped}\\]`);
-  let startIdx = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (startRe.test(lines[i])) {
-      startIdx = i;
-      break;
-    }
-  }
-  if (startIdx === -1) return "";
-  let endIdx = lines.length;
-  for (let i = startIdx + 1; i < lines.length; i++) {
-    if (/^## \[/.test(lines[i])) {
-      endIdx = i;
-      break;
-    }
-  }
-  return lines.slice(startIdx, endIdx).join("\n").trim() + "\n";
+  const range = findChangelogSectionRange(lines, version);
+  if (!range) return "";
+  return lines.slice(range.startIdx, range.endIdx).join("\n").trim() + "\n";
 }
 
 export function renderPromotionPrBody(plan) {

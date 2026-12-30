@@ -71,15 +71,7 @@ func RootsForSettings(homeDir string, s config.Settings) []string {
 // RootsForSettingsWithEnv returns the deduplicated list of existing non-symlink (or TCC-protected)
 // directories selected by the enabled presets and CustomRoots in s using unified ecosystem overrides.
 func RootsForSettingsWithEnv(homeDir string, s config.Settings, env classify.EnvConfig) []string {
-	if strings.TrimSpace(homeDir) == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			homeDir = h
-		}
-	}
-	cleanHome := ""
-	if strings.TrimSpace(homeDir) != "" {
-		cleanHome = filepath.Clean(homeDir)
-	}
+	cleanHome := config.ResolveHome(homeDir)
 
 	candidates := make([]string, 0, 24+len(s.CustomRoots))
 	if s.Presets.Docker && cleanHome != "" {
@@ -315,42 +307,8 @@ func inspectRootWithWalker(
 		return nil, fmt.Errorf("lstat %q: %w", cleanRoot, err)
 	}
 
-	if rootMeta.kind == "symlink" {
-		obs := eval.buildObservation(
-			cleanRoot,
-			"symlink",
-			StatusSkippedSymlink,
-			nil,
-			nil,
-			rootMeta.hardLinks,
-			rootMeta.modTimeUnix,
-			"",
-			"Symlink skipped; targets are not followed.",
-		)
-		if onObs != nil {
-			onObs(obs)
-		}
-		return []Observation{obs}, nil
-	}
 	if rootMeta.kind != "directory" {
-		var allocPtr, logPtr, privPtr *int64
-		if rootMeta.kind == "file" {
-			allocPtr = ptrInt64(rootMeta.allocatedBytes)
-			logPtr = ptrInt64(rootMeta.logicalBytes)
-			privPtr = privatePtr(rootMeta)
-		}
-		obs := eval.buildObservation(
-			cleanRoot,
-			rootMeta.kind,
-			StatusComplete,
-			allocPtr,
-			logPtr,
-			rootMeta.hardLinks,
-			rootMeta.modTimeUnix,
-			"",
-			"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
-		)
-		obs.PrivateBytes = privPtr
+		obs := eval.observeNonDirStat(cleanRoot, rootMeta)
 		if onObs != nil {
 			onObs(obs)
 		}
@@ -580,11 +538,7 @@ func scanDumpsWithWalker(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(homeDir) == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			homeDir = h
-		}
-	}
+	homeDir = config.ResolveHome(homeDir)
 
 	excludedPrefixes := normalizeExcludedPrefixes(homeDir, excludedPaths)
 
@@ -629,68 +583,35 @@ func scanDumpsWithWalker(
 		if err != nil || rootMeta.kind != "directory" {
 			continue
 		}
-		rootDev := rootMeta.dev
 
-		stack := []string{resolvedRoot}
-		for len(stack) > 0 {
-			if ctx.Err() != nil {
-				return results, ctx.Err()
-			}
-			curDir := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-
-			if isOSExcludedPath(curDir) || isExcludedPrefix(curDir, excludedPrefixes) {
-				continue
-			}
-
-			entries, _, err := walker.readDir(ctx, curDir, bulkBuf)
-			if err != nil {
-				continue
-			}
-			sort.Slice(entries, func(i, j int) bool {
-				return entries[i].name < entries[j].name
-			})
-
-			// Push subdirectories in reverse order so stack pops in sorted order.
-			var subDirs []string
-			for _, entry := range entries {
-				if ctx.Err() != nil {
-					return results, ctx.Err()
-				}
-				if entry.entryErr != nil {
-					continue
-				}
-				name := entry.name
-				entryPath := filepath.Join(curDir, name)
-
-				if isOSExcludedPath(entryPath) ||
-					classify.IsOrbStackMountPath(entryPath, homeDir) ||
+		walkSafeFilesWithWalker(
+			ctx,
+			ctx,
+			resolvedRoot,
+			rootMeta.dev,
+			homeDir,
+			walker,
+			bulkBuf,
+			func(dirPath string) bool {
+				return isOSExcludedPath(dirPath) || isExcludedPrefix(dirPath, excludedPrefixes)
+			},
+			func(entryPath, name string) bool {
+				return isOSExcludedPath(entryPath) ||
 					isExcludedPrefix(entryPath, excludedPrefixes) ||
-					matchesExcluded(entryPath, name, cfg.ExcludedPatterns) {
-					continue
-				}
-
-				meta := entry.stat
-				if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
-					continue
-				}
-
-				if meta.kind == "directory" {
-					subDirs = append(subDirs, entryPath)
-					continue
-				}
-
-				if meta.kind != "file" || !strings.HasSuffix(name, ".hprof") {
-					continue
+					matchesExcluded(entryPath, name, cfg.ExcludedPatterns)
+			},
+			func(entryPath, name string, meta fileStat) bool {
+				if !strings.HasSuffix(name, ".hprof") {
+					return true
 				}
 				if _, already := seenPaths[entryPath]; already {
-					continue
+					return true
 				}
 				if meta.logicalBytes < minSizeBytes {
-					continue
+					return true
 				}
 				if minAge > 0 && now.Sub(time.Unix(meta.modTimeUnix, 0)) < minAge {
-					continue
+					return true
 				}
 
 				seenPaths[entryPath] = struct{}{}
@@ -707,12 +628,9 @@ func scanDumpsWithWalker(
 				if onObs != nil {
 					onObs(obs)
 				}
-			}
-
-			for i := len(subDirs) - 1; i >= 0; i-- {
-				stack = append(stack, subDirs[i])
-			}
-		}
+				return true
+			},
+		)
 	}
 
 	if ctx.Err() != nil {
@@ -736,90 +654,14 @@ func (e evalScope) measureRootWithWalker(parentCtx, budgetCtx, areaCtx context.C
 
 	meta, err := walker.statPath(rootPath)
 	if err != nil {
-		if isPermissionErr(err) {
-			return e.buildObservation(
-				rootPath,
-				"directory",
-				StatusPermissionDenied,
-				nil,
-				nil,
-				0,
-				0,
-				"",
-				"Permission denied reading path metadata; grant Full Disk Access in macOS Privacy & Security if needed.",
-			)
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			obs := e.buildObservation(
-				rootPath,
-				"directory",
-				StatusNotScanned,
-				nil,
-				nil,
-				0,
-				0,
-				"",
-				"Path does not exist.",
-			)
-			markMissingObservation(&obs)
-			return obs
-		}
-		return e.buildObservation(
-			rootPath,
-			"directory",
-			StatusPartial,
-			nil,
-			nil,
-			0,
-			0,
-			"",
-			fmt.Sprintf("Cannot read path metadata: %v", err),
-		)
+		return e.observeStatError(rootPath, err)
 	}
 
-	switch meta.kind {
-	case "symlink":
-		return e.buildObservation(
-			rootPath,
-			"symlink",
-			StatusSkippedSymlink,
-			nil,
-			nil,
-			meta.hardLinks,
-			meta.modTimeUnix,
-			"",
-			"Symlink skipped; targets are not followed.",
-		)
-	case "file":
-		obs := e.buildObservation(
-			rootPath,
-			"file",
-			StatusComplete,
-			ptrInt64(meta.allocatedBytes),
-			ptrInt64(meta.logicalBytes),
-			meta.hardLinks,
-			meta.modTimeUnix,
-			"",
-			"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
-		)
-		obs.PrivateBytes = privatePtr(meta)
-		return obs
-	case "directory":
+	if meta.kind == "directory" {
 		res := measureDirWithWalker(parentCtx, budgetCtx, areaCtx, rootPath, nil, walker)
 		return e.obsFromDirResult(rootPath, res)
-	default:
-		return e.buildObservation(
-			rootPath,
-			"special",
-			StatusComplete,
-			nil,
-			nil,
-			meta.hardLinks,
-			meta.modTimeUnix,
-			"",
-			"Special filesystem entry skipped for byte accounting.",
-		)
 	}
+	return e.observeNonDirStat(rootPath, meta)
 }
 
 func measureDir(
@@ -1020,6 +862,78 @@ func measureDirWithWalker(
 	}
 }
 
+// walkSafeFilesWithWalker performs a deterministic sorted DFS over root staying strictly
+// on rootDev, skipping symlinks, mount points, ~/OrbStack virtual mounts, and caller exclusions.
+// Returning false from onFile stops traversal immediately.
+func walkSafeFilesWithWalker(
+	parentCtx, readCtx context.Context,
+	root string,
+	rootDev uint64,
+	homeDir string,
+	walker fsWalker,
+	bulkBuf []byte,
+	skipDir func(dirPath string) bool,
+	skipEntry func(entryPath, name string) bool,
+	onFile func(entryPath, name string, meta fileStat) bool,
+) {
+	stack := []string{root}
+	for len(stack) > 0 {
+		if parentCtx.Err() != nil || readCtx.Err() != nil {
+			return
+		}
+		curDir := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		if skipDir != nil && skipDir(curDir) {
+			continue
+		}
+
+		entries, _, err := walker.readDir(readCtx, curDir, bulkBuf)
+		if err != nil {
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].name < entries[j].name
+		})
+
+		var subDirs []string
+		for _, entry := range entries {
+			if parentCtx.Err() != nil || readCtx.Err() != nil {
+				return
+			}
+			if entry.entryErr != nil {
+				continue
+			}
+
+			entryPath := filepath.Join(curDir, entry.name)
+			if classify.IsOrbStackMountPath(entryPath, homeDir) {
+				continue
+			}
+			if skipEntry != nil && skipEntry(entryPath, entry.name) {
+				continue
+			}
+			meta := entry.stat
+			if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
+				continue
+			}
+			if meta.kind == "directory" {
+				subDirs = append(subDirs, entryPath)
+				continue
+			}
+			if meta.kind != "file" {
+				continue
+			}
+			if !onFile(entryPath, entry.name, meta) {
+				return
+			}
+		}
+
+		for i := len(subDirs) - 1; i >= 0; i-- {
+			stack = append(stack, subDirs[i])
+		}
+	}
+}
+
 func findLargeFilesWithWalker(
 	parentCtx, budgetCtx context.Context,
 	root string,
@@ -1032,60 +946,33 @@ func findLargeFilesWithWalker(
 	emit func(Observation),
 ) {
 	found := 0
-	stack := []string{root}
 	bulkBuf := make([]byte, bulkReadBufSize)
-
-	for len(stack) > 0 && found < opts.MaxFiles {
-		if parentCtx.Err() != nil || budgetCtx.Err() != nil {
-			return
+	var skipEntry func(entryPath, name string) bool
+	if len(opts.ExcludedPatterns) > 0 {
+		skipEntry = func(entryPath, name string) bool {
+			return matchesExcluded(entryPath, name, opts.ExcludedPatterns)
 		}
-
-		curDir := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-
-		entries, _, err := walker.readDir(budgetCtx, curDir, bulkBuf)
-		if err != nil {
-			continue
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			return entries[i].name < entries[j].name
-		})
-
-		var subDirs []string
-		for _, entry := range entries {
-			if found >= opts.MaxFiles || parentCtx.Err() != nil || budgetCtx.Err() != nil {
-				return
-			}
-			if entry.entryErr != nil {
-				continue
-			}
-
-			entryPath := filepath.Join(curDir, entry.name)
-			if classify.IsOrbStackMountPath(entryPath, opts.HomeDir) {
-				continue
-			}
-			if len(opts.ExcludedPatterns) > 0 && matchesExcluded(entryPath, entry.name, opts.ExcludedPatterns) {
-				continue
-			}
-			meta := entry.stat
-			if meta.kind == "symlink" || meta.isMountPoint || meta.dev != rootDev {
-				continue
-			}
-
-			if meta.kind == "directory" {
-				subDirs = append(subDirs, entryPath)
-				continue
-			}
-			if meta.kind != "file" {
-				continue
+	}
+	walkSafeFilesWithWalker(
+		parentCtx,
+		budgetCtx,
+		root,
+		rootDev,
+		opts.HomeDir,
+		walker,
+		bulkBuf,
+		nil,
+		skipEntry,
+		func(entryPath, _ string, meta fileStat) bool {
+			if found >= opts.MaxFiles {
+				return false
 			}
 			if meta.logicalBytes < opts.MinFileBytes {
-				continue
+				return true
 			}
 			if _, already := emittedFiles[entryPath]; already {
-				continue
+				return true
 			}
-
 			emittedFiles[entryPath] = struct{}{}
 			found++
 			emit(eval.buildFileObservation(
@@ -1096,12 +983,9 @@ func findLargeFilesWithWalker(
 				"Same device/inode as an already listed file; not additional usage.",
 				"Large file metadata snapshot; allocated bytes use 512-byte stat blocks.",
 			))
-		}
-
-		for i := len(subDirs) - 1; i >= 0; i-- {
-			stack = append(stack, subDirs[i])
-		}
-	}
+			return found < opts.MaxFiles
+		},
+	)
 }
 
 func runConcurrentDirTasks(
@@ -1326,6 +1210,91 @@ func (e evalScope) applyWorktreeStatus(ctx context.Context, obs Observation) Obs
 	return obs
 }
 
+func (e evalScope) observeStatError(path string, err error) Observation {
+	if isPermissionErr(err) {
+		return e.buildObservation(
+			path,
+			"directory",
+			StatusPermissionDenied,
+			nil,
+			nil,
+			0,
+			0,
+			"",
+			"Permission denied reading path metadata; grant Full Disk Access in macOS Privacy & Security if needed.",
+		)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		obs := e.buildObservation(
+			path,
+			"directory",
+			StatusNotScanned,
+			nil,
+			nil,
+			0,
+			0,
+			"",
+			"Path does not exist.",
+		)
+		markMissingObservation(&obs)
+		return obs
+	}
+	return e.buildObservation(
+		path,
+		"directory",
+		StatusPartial,
+		nil,
+		nil,
+		0,
+		0,
+		"",
+		fmt.Sprintf("Cannot read path metadata: %v", err),
+	)
+}
+
+func (e evalScope) observeNonDirStat(path string, meta fileStat) Observation {
+	switch meta.kind {
+	case "symlink":
+		return e.buildObservation(
+			path,
+			"symlink",
+			StatusSkippedSymlink,
+			nil,
+			nil,
+			meta.hardLinks,
+			meta.modTimeUnix,
+			"",
+			"Symlink skipped; targets are not followed.",
+		)
+	case "file":
+		obs := e.buildObservation(
+			path,
+			"file",
+			StatusComplete,
+			ptrInt64(meta.allocatedBytes),
+			ptrInt64(meta.logicalBytes),
+			meta.hardLinks,
+			meta.modTimeUnix,
+			"",
+			"Metadata snapshot; allocated bytes use 512-byte stat blocks.",
+		)
+		obs.PrivateBytes = privatePtr(meta)
+		return obs
+	default:
+		return e.buildObservation(
+			path,
+			"special",
+			StatusComplete,
+			nil,
+			nil,
+			meta.hardLinks,
+			meta.modTimeUnix,
+			"",
+			"Special filesystem entry skipped for byte accounting.",
+		)
+	}
+}
+
 func (e evalScope) buildOrbStackMountObservation(path string) Observation {
 	zero := int64(0)
 	obs := e.buildObservation(
@@ -1419,11 +1388,7 @@ func normalizeOptions(opts Options) Options {
 	if opts.MaxFiles <= 0 {
 		opts.MaxFiles = defaultMaxFiles
 	}
-	if strings.TrimSpace(opts.HomeDir) == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			opts.HomeDir = h
-		}
-	}
+	opts.HomeDir = config.ResolveHome(opts.HomeDir)
 	return opts
 }
 
@@ -1503,14 +1468,8 @@ func normalizeExcludedPrefixes(homeDir string, excludedPaths []string) []string 
 			}
 		}
 	}
-	if strings.TrimSpace(homeDir) != "" {
-		cleanHome := filepath.Clean(homeDir)
-		add(filepath.Join(cleanHome, ".local", "state", "diskledger"))
-		add(filepath.Join(cleanHome, ".local", "state", "heap-sweeper"))
-	}
-	if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
-		add(filepath.Join(xdgState, "diskledger"))
-		add(filepath.Join(xdgState, "heap-sweeper"))
+	for _, p := range config.ProtectedStateDirs(homeDir) {
+		add(p)
 	}
 	for _, p := range excludedPaths {
 		add(p)

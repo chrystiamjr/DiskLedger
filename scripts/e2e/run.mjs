@@ -115,6 +115,9 @@ function startFixtureServer(distDir, scenarioFixtures) {
       resolveServer({
         server,
         port: addr.port,
+        resetVerifyResult: () => {
+          latestVerifyResult = null;
+        },
         getVerifyResult: () => latestVerifyResult
       });
     });
@@ -265,7 +268,7 @@ async function main() {
     scenarioFixtures[s.id] = JSON.parse(readFileSync(obsPath, "utf8"));
   }
 
-  const { server, port, getVerifyResult } = await startFixtureServer(distDir, scenarioFixtures);
+  const { server, port, resetVerifyResult, getVerifyResult } = await startFixtureServer(distDir, scenarioFixtures);
   const tmpProfile = join(outDir, ".chrome-profile");
   const aiEvidenceDir = join(outDir, "ai-radar-evidence");
   mkdirSync(tmpProfile, { recursive: true });
@@ -289,6 +292,7 @@ async function main() {
     }
 
     for (const v of VERIFY_SCENARIOS) {
+      resetVerifyResult();
       await captureScreenshot(
         chromeBin,
         `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(v.scenario)}&mode=${encodeURIComponent(v.mode)}`,

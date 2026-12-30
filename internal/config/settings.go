@@ -60,7 +60,7 @@ const (
 
 // DefaultSettings returns the standard v1.1 DiskLedger scan configuration.
 func DefaultSettings(homeDir string) Settings {
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	return Settings{
 		Language: "auto",
 		Presets: PresetToggles{
@@ -148,7 +148,7 @@ func ValidateSettings(s Settings) error {
 
 // LoadSettings reads settings.json if present, otherwise seeds defaults from legacy config.conf.
 func LoadSettings(settingsPath, legacyConfigPath, homeDir string) (Settings, error) {
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	defaults := DefaultSettings(cleanHome)
 
 	if strings.TrimSpace(settingsPath) != "" {
@@ -189,7 +189,7 @@ func SaveSettings(settingsPath string, s Settings, homeDir string) (Settings, er
 	if strings.TrimSpace(settingsPath) == "" {
 		return Settings{}, errors.New("settings path is required")
 	}
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	normalized := normalizeSettings(s, cleanHome)
 	if err := ValidateSettings(normalized); err != nil {
 		return Settings{}, err
@@ -210,19 +210,6 @@ func SaveSettings(settingsPath string, s Settings, homeDir string) (Settings, er
 		return Settings{}, fmt.Errorf("write settings %q: %w", settingsPath, err)
 	}
 	return normalized, nil
-}
-
-func resolveHome(homeDir string) string {
-	trimmed := strings.TrimSpace(homeDir)
-	if trimmed == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			trimmed = h
-		}
-	}
-	if trimmed == "" {
-		return ""
-	}
-	return filepath.Clean(trimmed)
 }
 
 func normalizeSettings(s Settings, homeDir string) Settings {

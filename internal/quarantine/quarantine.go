@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/envolvosystems/heap-sweeper/internal/classify"
+	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/policy"
 	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
@@ -187,12 +188,12 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 		if safepath.PathsOverlap(resolvedTarget, resolvedQRoot) || safepath.PathsOverlap(resolvedTarget, resolvedStateDir) {
 			return nil, fmt.Errorf("%w: %s: overlaps quarantine state directory", ErrNotEligible, cleanPath)
 		}
-		if m.homeDir != "" {
-			legacyState := filepath.Join(m.homeDir, ".local", "state", "heap-sweeper")
-			if resolvedLegacy, lerr := safepath.ResolveNonExistent(legacyState); lerr == nil && safepath.PathsOverlap(resolvedTarget, resolvedLegacy) {
-				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
-			} else if safepath.PathsOverlap(resolvedTarget, legacyState) {
-				return nil, fmt.Errorf("%w: %s: overlaps legacy quarantine state directory", ErrNotEligible, cleanPath)
+		for _, protectedState := range config.ProtectedStateDirs(m.homeDir) {
+			if resolvedProtected, perr := safepath.ResolveNonExistent(protectedState); perr == nil && safepath.PathsOverlap(resolvedTarget, resolvedProtected) {
+				return nil, fmt.Errorf("%w: %s: overlaps protected state directory", ErrNotEligible, cleanPath)
+			}
+			if safepath.PathsOverlap(resolvedTarget, protectedState) {
+				return nil, fmt.Errorf("%w: %s: overlaps protected state directory", ErrNotEligible, cleanPath)
 			}
 		}
 		for _, prev := range resolvedTargets {

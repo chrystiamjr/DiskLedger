@@ -118,61 +118,36 @@ func NewApp() *App {
 
 // NewAppWithOptions constructs an App with injectable paths and hooks for testing.
 func NewAppWithOptions(opts Options) *App {
-	homeDir := strings.TrimSpace(opts.HomeDir)
-	if homeDir == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			homeDir = h
-		}
-	}
-	if homeDir != "" {
-		homeDir = filepath.Clean(homeDir)
-	}
+	defaults := config.ResolveAppPaths(opts.HomeDir)
+	homeDir := defaults.HomeDir
 
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
-		if xdgState := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); xdgState != "" {
-			stateDir = filepath.Join(xdgState, "diskledger")
-		} else if homeDir != "" {
-			stateDir = filepath.Join(homeDir, ".local", "state", "diskledger")
-		}
-	}
-	if stateDir != "" {
+		stateDir = defaults.StateDir
+	} else {
 		stateDir = filepath.Clean(stateDir)
 	}
 
 	configPath := strings.TrimSpace(opts.ConfigPath)
 	if configPath == "" {
-		if xdgConfig := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgConfig != "" {
-			configPath = filepath.Join(xdgConfig, "heap-sweeper", "config.conf")
-		} else if homeDir != "" {
-			configPath = filepath.Join(homeDir, ".config", "heap-sweeper", "config.conf")
-		}
-	}
-	if configPath != "" {
+		configPath = defaults.LegacyConfigPath
+	} else {
 		configPath = filepath.Clean(configPath)
 	}
 
 	settingsPath := strings.TrimSpace(opts.SettingsPath)
 	if settingsPath == "" {
-		if xdgConfig := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgConfig != "" {
-			settingsPath = filepath.Join(xdgConfig, "diskledger", "settings.json")
-		} else if homeDir != "" {
-			settingsPath = filepath.Join(homeDir, ".config", "diskledger", "settings.json")
-		}
-	}
-	if settingsPath != "" {
+		settingsPath = defaults.SettingsPath
+	} else {
 		settingsPath = filepath.Clean(settingsPath)
 	}
 
 	volumePath := strings.TrimSpace(opts.VolumePath)
 	if volumePath == "" {
-		if homeDir != "" {
-			volumePath = homeDir
-		} else {
-			volumePath = "/"
-		}
+		volumePath = defaults.VolumePath
+	} else {
+		volumePath = filepath.Clean(volumePath)
 	}
-	volumePath = filepath.Clean(volumePath)
 
 	customRootsFn := opts.DefaultRootsFn != nil
 	defaultRootsFn := opts.DefaultRootsFn
