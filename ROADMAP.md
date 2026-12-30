@@ -4,9 +4,9 @@ Planned enhancements for **DiskLedger** (Go + Wails v2 + Svelte 5 desktop app), 
 
 ## Distribution & macOS Packaging
 
-- **Automated GitHub Releases** *(Shipped)* — tagged builds producing universal (`arm64` + `amd64`) macOS `.dmg` / `.zip` artifacts with SHA-256 checksums.
-- **Code Signing & Notarization** — Apple Developer ID signing and notarization so macOS Gatekeeper accepts downloaded builds without warnings.
+- **Automated GitHub Releases** *(Shipped)* — tagged builds producing universal (`arm64` + `amd64`) macOS `.zip` artifacts with SHA-256 checksums.
 - **Homebrew Cask** *(Shipped)* — `brew install --cask chrystiamjr/tap/diskledger` with automated SHA-256 updates on every stable `main` release.
+- **Code Signing & Notarization** *(Future / Deferred)* — Apple Developer ID signing and notarization so macOS Gatekeeper accepts downloaded builds without warnings. Deferred until third-party adoption justifies the recurring Apple Developer Program cost; integrity is covered via Homebrew Cask + `SHA256SUMS.txt`.
 
 ## Diagnostics & Storage Intelligence
 
