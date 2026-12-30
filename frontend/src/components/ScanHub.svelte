@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { formatBinaryBytes, formatElapsed, shortenHomePath } from "../lib/format";
+  import { formatBinaryBytes, formatElapsed } from "../lib/format";
+  import { shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, ProgressEvent, Settings, VolumeInfo } from "../lib/types";
 

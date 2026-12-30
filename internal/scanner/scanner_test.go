@@ -666,7 +666,7 @@ func TestActionModeNormalizedForPermissionDeniedAndMissing(t *testing.T) {
 	if !res.missing {
 		t.Errorf("measureDir on vanished path: missing = false, want true")
 	}
-	vanishedObs := obsFromDirResult(vanishedPath, res, home)
+	vanishedObs := newEvalScope(Options{HomeDir: home}).obsFromDirResult(vanishedPath, res)
 	if vanishedObs.Status != StatusNotScanned {
 		t.Errorf("vanished obs status = %q, want %q", vanishedObs.Status, StatusNotScanned)
 	}
@@ -743,7 +743,7 @@ func TestMeasureDirPermissionDeniedNotMaskedByTimeout(t *testing.T) {
 	if res.status != StatusPermissionDenied {
 		t.Errorf("measureDir status = %q, want %q", res.status, StatusPermissionDenied)
 	}
-	obs := obsFromDirResult(lockedDir, res, base)
+	obs := newEvalScope(Options{HomeDir: base}).obsFromDirResult(lockedDir, res)
 	if obs.ActionMode != policy.ModeReadOnly || obs.Eligible || obs.CanDrill {
 		t.Errorf("lockedDir obs = (mode=%q, eligible=%v, canDrill=%v), want (%q, false, false)",
 			obs.ActionMode, obs.Eligible, obs.CanDrill, policy.ModeReadOnly)

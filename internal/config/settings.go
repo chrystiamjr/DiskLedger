@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 // PresetToggles controls which built-in macOS storage groups are included in a full scan.
@@ -204,33 +206,9 @@ func SaveSettings(settingsPath string, s Settings, homeDir string) (Settings, er
 	}
 	payload = append(payload, '\n')
 
-	tmpFile, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return Settings{}, fmt.Errorf("create temp settings file: %w", err)
+	if err := safepath.WriteFileAtomic(settingsPath, payload, 0o600, ".settings-*.tmp"); err != nil {
+		return Settings{}, fmt.Errorf("write settings %q: %w", settingsPath, err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		return Settings{}, fmt.Errorf("write temp settings: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return Settings{}, fmt.Errorf("sync temp settings: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return Settings{}, fmt.Errorf("close temp settings: %w", err)
-	}
-	if err := os.Rename(tmpPath, settingsPath); err != nil {
-		return Settings{}, fmt.Errorf("commit settings %q: %w", settingsPath, err)
-	}
-	cleanup = false
 	return normalized, nil
 }
 
@@ -270,14 +248,10 @@ func normalizePaths(paths []string, homeDir string) []string {
 			continue
 		}
 		if homeDir != "" {
-			if p == "~" {
-				p = homeDir
-			} else if strings.HasPrefix(p, "~/") {
-				p = filepath.Join(homeDir, p[2:])
-			}
-			p = expandHome(p, homeDir)
+			p = safepath.ExpandHome(p, homeDir)
+		} else {
+			p = filepath.Clean(p)
 		}
-		p = filepath.Clean(p)
 		if _, dup := seen[p]; dup {
 			continue
 		}

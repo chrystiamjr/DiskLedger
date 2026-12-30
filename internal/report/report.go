@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
 	"github.com/envolvosystems/heap-sweeper/internal/snapshots"
 )
@@ -351,41 +350,7 @@ func Render(doc Document, format Format) ([]byte, error) {
 // WriteAtomic writes data to destPath via a same-directory temp file, sync, chmod 0644,
 // and rename so a partial write never leaves a truncated report at destPath.
 func WriteAtomic(destPath string, data []byte) error {
-	if strings.TrimSpace(destPath) == "" {
-		return errors.New("destination path must not be empty")
-	}
-	dir := filepath.Dir(destPath)
-	tmpFile, err := os.CreateTemp(dir, ".diskledger-report-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp report file: %w", err)
-	}
-	tmpName := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp report file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp report file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp report file: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return fmt.Errorf("chmod temp report file: %w", err)
-	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		return fmt.Errorf("rename temp report file: %w", err)
-	}
-	cleanup = false
-	return nil
+	return safepath.WriteFileAtomic(destPath, data, 0o644, ".diskledger-report-*.tmp")
 }
 
 type mdLabels struct {

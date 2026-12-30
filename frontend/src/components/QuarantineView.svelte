@@ -2,9 +2,9 @@
   import {
     formatBinaryBytes,
     formatCategoryLabel,
-    formatStagedAt,
-    shortenHomePath
+    formatStagedAt
   } from "../lib/format";
+  import { shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, QuarantineEntry } from "../lib/types";
 

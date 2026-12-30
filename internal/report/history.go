@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 const (
@@ -97,7 +99,7 @@ func (s *HistoryStore) Save(doc Document) (HistoryEntry, error) {
 	}
 
 	destPath := filepath.Join(s.dir, id+".json")
-	if err := writeAtomicPrivate(destPath, payload); err != nil {
+	if err := safepath.WriteFileAtomic(destPath, payload, 0o600, ".diskledger-history-*.tmp"); err != nil {
 		return HistoryEntry{}, err
 	}
 
@@ -366,39 +368,4 @@ func compareHistoryEntriesDesc(a, b HistoryEntry) int {
 		return -1
 	}
 	return cmp.Compare(b.ID, a.ID)
-}
-
-func writeAtomicPrivate(destPath string, data []byte) error {
-	dir := filepath.Dir(destPath)
-	tmpFile, err := os.CreateTemp(dir, ".diskledger-history-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp history file: %w", err)
-	}
-	tmpName := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp history file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("sync temp history file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp history file: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return fmt.Errorf("chmod temp history file: %w", err)
-	}
-	if err := os.Rename(tmpName, destPath); err != nil {
-		return fmt.Errorf("rename temp history file: %w", err)
-	}
-	cleanup = false
-	return nil
 }

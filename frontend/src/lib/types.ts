@@ -39,6 +39,10 @@ export interface Observation {
   reviewPriority: number;
   actionMode: ActionMode;
   eligible: boolean;
+  criticalProtected?: boolean;
+  isVirtualDisk?: boolean;
+  noticeKey?: string;
+  noticeSeverity?: "info" | "warn" | "danger";
   hint: string;
   hintKey?: string;
   guidedCommand: string;

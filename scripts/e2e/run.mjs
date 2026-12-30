@@ -16,11 +16,14 @@ import { acceptanceStatus, readContract } from "./contract.mjs";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".json": "application/json; charset=utf-8"
 };
+
+const BROWSER_DIR = resolve(fileURLToPath(new URL("./browser", import.meta.url)));
 
 function findChromeBinary() {
   const candidates = [
@@ -37,482 +40,8 @@ function findChromeBinary() {
 }
 
 function buildShimScript(fixture, mode) {
-  const safeFixture = JSON.stringify(fixture).replace(/</g, "\\u003c");
-  const safeMode = JSON.stringify(mode);
-  return `<script>
-(function () {
-  const fixture = ${safeFixture};
-  const mode = ${safeMode};
-  const listeners = new Map();
-  const copiedCommands = [];
-  function emit(name, payload) {
-    const fns = listeners.get(name) || [];
-    for (const fn of fns) fn(payload);
-  }
-  window.runtime = {
-    EventsOnMultiple(name, cb) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(cb);
-      return () => listeners.get(name)?.delete(cb);
-    },
-    EventsOn(name, cb) {
-      return window.runtime.EventsOnMultiple(name, cb);
-    },
-    EventsOff(name) {
-      listeners.delete(name);
-    },
-    ClipboardSetText: async (text) => {
-      copiedCommands.push(String(text));
-      return true;
-    }
-  };
-  const settings = {
-    language:
-      mode === "ai-verify" ||
-      mode === "ai-hf" ||
-      mode === "ai-ollama" ||
-      mode === "runtime-verify" ||
-      mode === "pkg-verify"
-        ? "pt-BR"
-        : "auto",
-    presets: { docker: true, simulators: true, aiModels: true, packageStores: true, agentWorktrees: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
-    customRoots: [],
-    dumpScanFolders: [fixture.homeDir || "/Users/test"],
-    excludedPatterns: ["node_modules", ".git"],
-    budgetSeconds: 30,
-    areaTimeoutSeconds: 15,
-    overviewDepth: 0,
-    maxChildren: 200,
-    minDisplayMiB: 0,
-    largeFileMiB: 100,
-    includeLargeFilesByDefault: false,
-    dumpMinSizeMB: 0,
-    dumpMinAgeDays: 0,
-    appDetection: true
-  };
-  const scanObservations =
-    mode === "ai-verify" || mode === "ai-hf" || mode === "ai-ollama"
-      ? fixture.aiObservations || []
-      : mode === "runtime-verify"
-        ? fixture.runtimeObservations || []
-        : mode === "pkg-verify"
-          ? fixture.pkgObservations || []
-          : fixture.observations || [];
-  window.go = {
-    bridge: {
-      App: {
-        GetVolumeInfo: async () => ({ path: fixture.homeDir || "/Users/test", totalBytes: 500 * 1024 ** 3, usedBytes: 420 * 1024 ** 3, availableBytes: 80 * 1024 ** 3 }),
-        GetSettings: async () => settings,
-        SaveSettings: async (s) => s,
-        ResetSettings: async () => settings,
-        ListQuarantine: async () => fixture.quarantine || [],
-        ListScanHistory: async () => fixture.history || [],
-        CompareScans: async () => ({
-          before: {},
-          after: {},
-          volumeAvailableDelta: 0,
-          volumeUsedDelta: 0,
-          measuredDelta: 0,
-          quarantineBytesDelta: 0,
-          quarantineCountDelta: 0,
-          grewCount: 0,
-          shrankCount: 0,
-          addedCount: 0,
-          removedCount: 0,
-          unchangedCount: 0,
-          unmeasuredCount: 0,
-          items: []
-        }),
-        ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
-        StartFullScan: async () => {
-          setTimeout(() => {
-            for (const obs of scanObservations) emit("scan:observation", obs);
-            emit("scan:progress", { completed: 1, total: 1, currentPath: "", elapsedMs: 120, phase: "done", percent: 100 });
-            emit("scan:done", { scanId: "e2e-1", mode: "full", count: scanObservations.length, cancelled: false, elapsedMs: 120 });
-          }, 40);
-        },
-        InspectRoot: async (root) => {
-          const drillObs = root === fixture.hfDrillPath ? fixture.hfDrillObservations || [] : [];
-          setTimeout(() => {
-            for (const obs of drillObs) emit("scan:observation", obs);
-            emit("scan:done", { scanId: "e2e-drill", mode: "inspect", root, count: drillObs.length, cancelled: false, elapsedMs: 25 });
-          }, 30);
-        },
-        RetryArea: async () => {},
-        ScanDumps: async () => {},
-        CancelScan: async () => {},
-        SelectDirectory: async () => "",
-        StageToQuarantine: async () => [],
-        RestoreFromQuarantine: async () => ({}),
-        PurgeQuarantine: async () => [],
-        RevealInFinder: async () => {},
-        ExportDiagnosticReport: async (req) => ({ saved: true, cancelled: false, path: "/Users/test/Desktop/diskledger-report.md", displayPath: "~/Desktop/diskledger-report.md", format: req?.format || "markdown", bytesWritten: 512 })
-      }
-    }
-  };
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function runAiVerification() {
-    const errors = [];
-    const checks = {};
-    const assert = (name, cond, detail) => {
-      checks[name] = Boolean(cond);
-      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
-    };
-    try {
-      await sleep(120);
-      // 1. Settings tab: aiModels preset checkbox checked by default.
-      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-      const settingsTab = tabs.find((el) => (el.textContent || "").includes("Configurações"));
-      assert("settings_tab_found", Boolean(settingsTab));
-      if (settingsTab) {
-        settingsTab.click();
-        await sleep(120);
-      }
-      const aiLabel = Array.from(document.querySelectorAll(".settings-form label.row-item")).find((el) =>
-        (el.textContent || "").includes("Modelos e caches de IA")
-      );
-      const aiCheckbox = aiLabel?.querySelector('input[type="checkbox"]');
-      assert("settings_ai_preset_checked", Boolean(aiCheckbox && aiCheckbox.checked));
-
-      // 2. Overview tab + Start Scan -> AI rows strictly Guided, zero quarantine checkboxes.
-      const overviewTab = tabs.find((el) => (el.textContent || "").includes("Visão Geral"));
-      if (overviewTab) overviewTab.click();
-      await sleep(120);
-      const startBtn = document.querySelector(".ring-center-btn");
-      assert("start_scan_button_found", Boolean(startBtn));
-      if (startBtn) startBtn.click();
-      await sleep(260);
-
-      const rows = Array.from(document.querySelectorAll(".row"));
-      assert("overview_ai_rows_rendered", rows.length >= 5, "rows=" + rows.length);
-      const allNoCheckbox = rows.every((r) => !r.querySelector('input[type="checkbox"]'));
-      assert("overview_ai_all_no_quarantine_checkbox", allNoCheckbox);
-
-      // 3. Select Hugging Face Hub -> guided mode + danger warning + copy both hf commands + drill-down blocked.
-      const hfRow = rows.find((r) => (r.textContent || "").includes("huggingface"));
-      assert("hf_row_found", Boolean(hfRow));
-      if (hfRow) {
-        hfRow.click();
-        await sleep(120);
-        const inspText = document.querySelector(".inspector")?.textContent || "";
-        const hasDangerCallout = Boolean(document.querySelector(".inspector .callout.danger"));
-        assert(
-          "hf_danger_callout_and_guided_mode",
-          hasDangerCallout &&
-            inspText.includes("Guiado") &&
-            inspText.includes("Hugging Face Hub") &&
-            inspText.includes("blobs")
-        );
-        const hfCopyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        assert("hf_copy_buttons_count", hfCopyBtns.length === 2, "count=" + hfCopyBtns.length);
-        for (const btn of hfCopyBtns) btn.click();
-        await sleep(80);
-        assert("hf_copied_ls_and_dry_run", copiedCommands.includes("hf cache ls") && copiedCommands.includes("hf cache rm --dry-run"), JSON.stringify(copiedCommands));
-
-        // Drill-down inside HF Hub -> nested model must also have zero quarantine checkboxes and guided mode.
-        const openBtn = hfRow.querySelector("button");
-        assert("hf_open_drill_button_found", Boolean(openBtn));
-        if (openBtn) {
-          openBtn.click();
-          await sleep(180);
-          const drillRows = Array.from(document.querySelectorAll(".row"));
-          assert("hf_drill_rows_rendered", drillRows.length >= 1, "drillRows=" + drillRows.length);
-          drillRows[0]?.click();
-          await sleep(100);
-          const drillInspText = document.querySelector(".inspector")?.textContent || "";
-          const drillNoCheckbox = drillRows.every((r) => !r.querySelector('input[type="checkbox"]'));
-          assert(
-            "hf_drill_no_partial_quarantine",
-            drillNoCheckbox &&
-              drillInspText.includes("Guiado") &&
-              !drillInspText.includes("Mover para Quarentena")
-          );
-        }
-      }
-
-      // 4. Back to Overview -> select Ollama override -> launchctl setenv warn + copyable commands.
-      const overviewCrumb = Array.from(document.querySelectorAll(".crumb-link")).find((el) =>
-        (el.textContent || "").includes("Visão Geral")
-      );
-      if (overviewCrumb) {
-        overviewCrumb.click();
-        await sleep(150);
-      }
-      const rowsAfterBack = Array.from(document.querySelectorAll(".row"));
-      const ollamaRow = rowsAfterBack.find((r) => (r.textContent || "").includes("ollama-gui-override"));
-      assert("ollama_override_row_found", Boolean(ollamaRow));
-      if (ollamaRow) {
-        ollamaRow.click();
-        await sleep(120);
-        const inspText = document.querySelector(".inspector")?.textContent || "";
-        const hasWarnCallout = Boolean(document.querySelector(".inspector .callout.warn"));
-        assert("ollama_launchctl_warn_visible", hasWarnCallout && inspText.includes("launchctl setenv OLLAMA_MODELS"));
-        const ollamaCopyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        assert("ollama_copy_buttons_count", ollamaCopyBtns.length === 3, "count=" + ollamaCopyBtns.length);
-        for (const btn of ollamaCopyBtns) btn.click();
-        await sleep(80);
-        assert(
-          "ollama_copied_commands",
-          copiedCommands.includes("ollama list") &&
-            copiedCommands.includes("ollama rm <model>") &&
-            copiedCommands.includes("launchctl getenv OLLAMA_MODELS"),
-          JSON.stringify(copiedCommands)
-        );
-      }
-    } catch (err) {
-      errors.push(String(err));
-    }
-    await fetch("/__e2e_result", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
-    });
-  }
-
-  async function runRuntimeVerification() {
-    const errors = [];
-    const checks = {};
-    const assert = (name, cond, detail) => {
-      checks[name] = Boolean(cond);
-      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
-    };
-    try {
-      await sleep(120);
-      const startBtn = document.querySelector(".ring-center-btn");
-      assert("runtime_start_btn_found", Boolean(startBtn));
-      if (startBtn) startBtn.click();
-      await sleep(260);
-
-      const rows = Array.from(document.querySelectorAll(".row"));
-      assert("runtime_rows_rendered", rows.length >= 5, "rows=" + rows.length);
-      assert(
-        "runtime_zero_quarantine_checkboxes",
-        rows.every((r) => !r.querySelector('input[type="checkbox"]'))
-      );
-
-      // 1. OrbStack sparse VM disk -> Limite lógico vs Blocos alocados + ~8 TB warning + copy-only commands.
-      const orbRow = rows.find((r) => (r.textContent || "").includes("HUAQ24HBR6.dev.orbstack"));
-      assert("orbstack_disk_row_found", Boolean(orbRow));
-      if (orbRow) {
-        orbRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        assert(
-          "orbstack_logical_vs_allocated_and_8tb",
-          text.includes("Blocos alocados") &&
-            text.includes("Limite lógico") &&
-            text.includes("8 TB") &&
-            !text.includes("Mover para Quarentena")
-        );
-        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        for (const btn of copyBtns) btn.click();
-        await sleep(60);
-        assert(
-          "orbstack_copy_cmds_safe",
-          copiedCommands.includes("docker system df") &&
-            copiedCommands.includes("orb status") &&
-            copiedCommands.every((c) => !c.includes("--privileged"))
-        );
-      }
-
-      // 2. ~/OrbStack 0-byte virtual mount -> 0 B + Somente leitura + mount notice.
-      const orbMountRow = rows.find((r) => (r.textContent || "").includes("~/OrbStack"));
-      assert("orbstack_mount_row_found", Boolean(orbMountRow));
-      if (orbMountRow) {
-        orbMountRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        assert(
-          "orbstack_mount_zero_bytes_readonly",
-          text.includes("0 B") &&
-            text.includes("Somente leitura") &&
-            text.includes("Mount virtual") &&
-            !text.includes("Mover para Quarentena")
-        );
-      }
-
-      // 3. Colima diffdisk -> Limite lógico vs Blocos alocados + diffdisk warning.
-      const colimaRow = rows.find((r) => (r.textContent || "").includes(".colima"));
-      assert("colima_row_found", Boolean(colimaRow));
-      if (colimaRow) {
-        colimaRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        assert("colima_diffdisk_warning", text.includes("diffdisk") && text.includes("colima status"));
-      }
-
-      // 4. Xcode DerivedData + CoreSimulator -> copy-only commands (including simctl delete unavailable).
-      const derivedRow = rows.find((r) => (r.textContent || "").includes("DerivedData"));
-      assert("xcode_derived_row_found", Boolean(derivedRow));
-      if (derivedRow) {
-        derivedRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        assert(
-          "xcode_derived_guided_readonly",
-          text.includes("DerivedData") &&
-            text.includes("Guiado") &&
-            !text.includes("Mover para Quarentena")
-        );
-      }
-
-      const simRow = rows.find((r) => (r.textContent || "").includes("CoreSimulator"));
-      assert("xcode_sim_row_found", Boolean(simRow));
-      if (simRow) {
-        simRow.click();
-        await sleep(120);
-        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        for (const btn of copyBtns) btn.click();
-        await sleep(60);
-        assert(
-          "xcode_simctl_delete_unavailable_copyable",
-          copiedCommands.includes("xcrun simctl delete unavailable"),
-          JSON.stringify(copiedCommands)
-        );
-      }
-    } catch (err) {
-      errors.push(String(err));
-    }
-    await fetch("/__e2e_result", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
-    });
-  }
-
-  async function runPkgWorktreeVerification() {
-    const errors = [];
-    const checks = {};
-    const assert = (name, cond, detail) => {
-      checks[name] = Boolean(cond);
-      if (!cond) errors.push(name + (detail ? ": " + detail : ""));
-    };
-    try {
-      await sleep(120);
-      const startBtn = document.querySelector(".ring-center-btn");
-      assert("pkg_start_btn_found", Boolean(startBtn));
-      if (startBtn) startBtn.click();
-      await sleep(260);
-
-      const allRows = Array.from(document.querySelectorAll(".row"));
-      assert("pkg_rows_rendered", allRows.length >= 6, "rows=" + allRows.length);
-      assert(
-        "pkg_zero_quarantine_checkboxes",
-        allRows.every((r) => !r.querySelector('input[type="checkbox"]'))
-      );
-
-      // 1. Age filter (>= 30d) filters out recent items and retains 45d-old Bun & worktrees.
-      const ageSelect = document.querySelector(".age-select");
-      assert("age_filter_select_found", Boolean(ageSelect));
-      if (ageSelect) {
-        ageSelect.value = "30";
-        ageSelect.dispatchEvent(new Event("change", { bubbles: true }));
-        await sleep(120);
-      }
-      const agedRows = Array.from(document.querySelectorAll(".row"));
-      assert("age_filter_30d_reduced_rows", agedRows.length >= 3 && agedRows.length < allRows.length, "aged=" + agedRows.length + " all=" + allRows.length);
-
-      // 2. Bun cache -> danger warning about <cache>/links/ and copyable dry-run (never bun pm cache rm).
-      const bunRow = agedRows.find((r) => (r.textContent || "").includes(".bun/install/cache"));
-      assert("bun_row_found", Boolean(bunRow));
-      if (bunRow) {
-        bunRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        const hasDanger = Boolean(document.querySelector(".inspector .callout.danger"));
-        assert("bun_links_danger_warning", hasDanger && text.includes("<cache>/links/") && text.includes("bun pm cache prune --dry-run"));
-        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        for (const btn of copyBtns) btn.click();
-        await sleep(60);
-        assert(
-          "bun_copy_cmds_safe",
-          copiedCommands.includes("bun pm cache prune --dry-run") &&
-            copiedCommands.every((c) => !c.includes("bun pm cache rm")),
-          JSON.stringify(copiedCommands)
-        );
-      }
-
-      // 3. Dirty git worktree -> danger warning, Somente leitura, ZERO copy/remove buttons.
-      const dirtyRow = agedRows.find((r) => (r.textContent || "").includes("wt-dirty"));
-      assert("dirty_wt_row_found", Boolean(dirtyRow));
-      if (dirtyRow) {
-        dirtyRow.click();
-        await sleep(120);
-        const text = document.querySelector(".inspector")?.textContent || "";
-        const copyBtns = document.querySelectorAll(".inspector .btn-cmd-copy");
-        assert(
-          "dirty_wt_strictly_readonly_no_commands",
-          Boolean(document.querySelector(".inspector .callout.danger")) &&
-            text.includes("Somente leitura") &&
-            copyBtns.length === 0 &&
-            !text.includes("git worktree remove")
-        );
-      }
-
-      // 4. Clean git worktree -> Guiado + copyable git worktree remove.
-      const cleanRow = agedRows.find((r) => (r.textContent || "").includes("repo-clean"));
-      assert("clean_wt_row_found", Boolean(cleanRow));
-      if (cleanRow) {
-        cleanRow.click();
-        await sleep(120);
-        const copyBtns = Array.from(document.querySelectorAll(".inspector .btn-cmd-copy"));
-        for (const btn of copyBtns) btn.click();
-        await sleep(60);
-        assert(
-          "clean_wt_copy_remove_cmd",
-          copiedCommands.some((c) => c.startsWith("git worktree remove ")),
-          JSON.stringify(copiedCommands)
-        );
-      }
-    } catch (err) {
-      errors.push(String(err));
-    }
-    await fetch("/__e2e_result", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ok: errors.length === 0, checks, copiedCommands, errors })
-    });
-  }
-
-  window.addEventListener("load", () => {
-    document.documentElement.setAttribute("data-theme", "dark");
-    if (mode === "ai-verify") {
-      runAiVerification();
-      return;
-    }
-    if (mode === "runtime-verify") {
-      runRuntimeVerification();
-      return;
-    }
-    if (mode === "pkg-verify") {
-      runPkgWorktreeVerification();
-      return;
-    }
-    setTimeout(() => {
-      const startBtn = document.querySelector(".ring-center-btn");
-      if (startBtn) startBtn.click();
-      setTimeout(() => {
-        if (mode === "critical") {
-          const rows = Array.from(document.querySelectorAll(".row"));
-          const dockerRow = rows.find((r) => (r.textContent || "").includes("Docker"));
-          if (dockerRow) dockerRow.click();
-        } else if (mode === "ai-hf") {
-          const rows = Array.from(document.querySelectorAll(".row"));
-          const hfRow = rows.find((r) => (r.textContent || "").includes("huggingface"));
-          if (hfRow) hfRow.click();
-        } else if (mode === "ai-ollama") {
-          const rows = Array.from(document.querySelectorAll(".row"));
-          const ollamaRow = rows.find((r) => (r.textContent || "").includes("ollama-gui-override"));
-          if (ollamaRow) ollamaRow.click();
-        } else {
-          const legendBtn = document.querySelector(".legend-btn");
-          if (legendBtn) legendBtn.click();
-        }
-      }, 350);
-    }, 150);
-  });
-})();
-</script>`;
+  const payload = JSON.stringify({ fixture, mode }).replace(/</g, "\\u003c");
+  return `<script>window.__E2E_CONFIG__ = ${payload};</script><script type="module" src="/__e2e/boot.mjs"></script>`;
 }
 
 function startFixtureServer(distDir, scenarioFixtures) {
@@ -546,6 +75,18 @@ function startFixtureServer(distDir, scenarioFixtures) {
         );
         res.writeHead(200, { "Content-Type": MIME[".html"] });
         res.end(html);
+        return;
+      }
+      if (url.pathname.startsWith("/__e2e/")) {
+        const rel = url.pathname.slice("/__e2e/".length);
+        const modPath = resolve(BROWSER_DIR, rel);
+        if (!modPath.startsWith(BROWSER_DIR + "/") || !existsSync(modPath)) {
+          res.writeHead(404);
+          res.end("not found");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": MIME[extname(modPath)] || "application/javascript" });
+        res.end(readFileSync(modPath));
         return;
       }
       const filePath = join(distDir, url.pathname.replace(/^\/+/, ""));
@@ -720,6 +261,7 @@ async function main() {
   let aiVerifyResult = null;
   let runtimeVerifyResult = null;
   let pkgVerifyResult = null;
+  let historyVerifyResult = null;
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -789,6 +331,24 @@ async function main() {
       );
     }
 
+    // Automated interactive UI verification for ENV-57 Local Scan History & Diff tab.
+    await captureScreenshot(
+      chromeBin,
+      `http://127.0.0.1:${port}/?scenario=happy-path&mode=history-verify`,
+      join(aiEvidenceDir, "ui-history-verify-final.png"),
+      join(tmpProfile, "history-verify")
+    );
+    historyVerifyResult = getVerifyResult();
+    writeFileSync(
+      join(aiEvidenceDir, "history-verify-result.json"),
+      JSON.stringify(historyVerifyResult, null, 2) + "\n"
+    );
+    if (!historyVerifyResult?.ok) {
+      throw new Error(
+        `History diff UI verification failed: ${JSON.stringify(historyVerifyResult)}`
+      );
+    }
+
     await captureScreenshot(
       chromeBin,
       `http://127.0.0.1:${port}/?scenario=bad-path&mode=ai-hf`,
@@ -844,7 +404,8 @@ async function main() {
         runtimeGuidedUiChecks: runtimeVerifyResult?.checks ?? null,
         runtimeGuidedCopiedCommands: runtimeVerifyResult?.copiedCommands ?? [],
         pkgWorktreeUiChecks: pkgVerifyResult?.checks ?? null,
-        pkgWorktreeCopiedCommands: pkgVerifyResult?.copiedCommands ?? []
+        pkgWorktreeCopiedCommands: pkgVerifyResult?.copiedCommands ?? [],
+        historyDiffUiChecks: historyVerifyResult?.checks ?? null
       },
       null,
       2

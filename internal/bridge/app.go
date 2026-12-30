@@ -32,10 +32,9 @@ const (
 )
 
 const (
-	defaultOverviewBudget = 30 * time.Second
-	defaultInspectBudget  = 30 * time.Second
-	defaultRetryBudget    = 120 * time.Second
-	defaultAreaTimeout    = 15 * time.Second
+	defaultInspectBudget = 30 * time.Second
+	defaultRetryBudget   = 120 * time.Second
+	defaultAreaTimeout   = 15 * time.Second
 )
 
 // Emitter abstracts Wails event emission so App can be tested without a GUI window.
@@ -191,6 +190,11 @@ func NewAppWithOptions(opts Options) *App {
 		historyStore = report.NewHistoryStore(filepath.Join(stateDir, "history"), report.DefaultHistoryRetention)
 	}
 
+	qMgr := quarantine.NewManager(stateDir, homeDir)
+	if opts.LaunchctlLookupFn != nil {
+		qMgr.SetLaunchctlLookup(opts.LaunchctlLookupFn)
+	}
+
 	return &App{
 		emitter:           opts.Emitter,
 		homeDir:           homeDir,
@@ -198,7 +202,7 @@ func NewAppWithOptions(opts Options) *App {
 		configPath:        configPath,
 		settingsPath:      settingsPath,
 		volumePath:        volumePath,
-		quarantine:        quarantine.NewManager(stateDir, homeDir),
+		quarantine:        qMgr,
 		history:           historyStore,
 		defaultRootsFn:    defaultRootsFn,
 		customRootsFn:     customRootsFn,
@@ -268,6 +272,32 @@ func (a *App) SelectDirectory(title string) (string, error) {
 	})
 }
 
+func (a *App) buildScannerOptions(
+	settings config.Settings,
+	budget time.Duration,
+	timeout time.Duration,
+	includeFiles bool,
+	minFileBytes int64,
+) (scanner.Options, classify.EnvConfig) {
+	if budget < timeout {
+		timeout = budget
+	}
+	env := classify.ResolveEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
+	opts := scanner.Options{
+		Budget:           budget,
+		Timeout:          timeout,
+		IncludeFiles:     includeFiles,
+		MinFileBytes:     minFileBytes,
+		MaxChildren:      settings.MaxChildren,
+		HomeDir:          a.homeDir,
+		ExcludedPatterns: settings.ExcludedPatterns,
+		Env:              &env,
+		AIEnv:            &env.AI,
+		WorktreeStatusFn: a.worktreeStatusFn,
+	}
+	return opts, env
+}
+
 // StartFullScan runs the unified user-triggered scan using saved Settings:
 // Phase 1 measures selected storage areas (depth 0 or 1); Phase 2 scans *.hprof dumps if enabled.
 func (a *App) StartFullScan() error {
@@ -276,38 +306,26 @@ func (a *App) StartFullScan() error {
 		return fmt.Errorf("load settings: %w", err)
 	}
 
-	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
+	budget := time.Duration(settings.BudgetSeconds) * time.Second
+	timeout := time.Duration(settings.AreaTimeoutSeconds) * time.Second
+	opts, env := a.buildScannerOptions(
+		settings,
+		budget,
+		timeout,
+		false,
+		int64(settings.LargeFileMiB)*1024*1024,
+	)
 
 	var roots []string
 	if a.customRootsFn {
 		roots = a.defaultRootsFn(a.homeDir)
 	} else {
-		roots = scanner.RootsForSettingsWithEnv(a.homeDir, settings, aiEnv)
+		roots = scanner.RootsForSettingsWithEnv(a.homeDir, settings, env.AI)
 	}
 
-	budget := time.Duration(settings.BudgetSeconds) * time.Second
-	timeout := time.Duration(settings.AreaTimeoutSeconds) * time.Second
-	if budget < timeout {
-		timeout = budget
-	}
-
-	opts := scanner.Options{
-		Budget:           budget,
-		Timeout:          timeout,
-		MaxChildren:      settings.MaxChildren,
-		MinFileBytes:     int64(settings.LargeFileMiB) * 1024 * 1024,
-		HomeDir:          a.homeDir,
-		ExcludedPatterns: settings.ExcludedPatterns,
-		AIEnv:            &aiEnv,
-		WorktreeStatusFn: a.worktreeStatusFn,
-	}
-
-	includeDumps := settings.Presets.HprofDumps
-	overviewWeight := 100
-	if len(roots) == 0 {
-		overviewWeight = 0
-	} else if includeDumps {
-		overviewWeight = 80
+	var excludedDumpPaths []string
+	if a.stateDir != "" {
+		excludedDumpPaths = append(excludedDumpPaths, a.stateDir)
 	}
 
 	return a.beginScan("full", "", func(
@@ -315,225 +333,12 @@ func (a *App) StartFullScan() error {
 		emitObs func(scanner.Observation),
 		emitProg func(scanner.ProgressEvent),
 	) (int, error) {
-		start := time.Now()
-		budgetCtx, cancelBudget := context.WithTimeout(ctx, budget)
-		defer cancelBudget()
-		deadline, _ := budgetCtx.Deadline()
-		totalCount := 0
-		var obsMu sync.Mutex
-		var overviewObs []scanner.Observation
-		var collectedDumps []scanner.Observation
-
-		if len(roots) > 0 {
-			emitProg(scanner.ProgressEvent{
-				Completed:   0,
-				Total:       len(roots),
-				CurrentPath: "",
-				ElapsedMs:   0,
-				Phase:       "overview",
-				Percent:     2,
-			})
-
-			emitOverviewObs := func(obs scanner.Observation) {
-				obs.Source = "overview"
-				obsMu.Lock()
-				overviewObs = append(overviewObs, obs)
-				obsMu.Unlock()
-				emitObs(obs)
-			}
-
-			if settings.OverviewDepth == 1 {
-				for idx, root := range roots {
-					if ctx.Err() != nil {
-						return totalCount, ctx.Err()
-					}
-					remaining := time.Until(deadline)
-					if remaining <= 0 || budgetCtx.Err() != nil {
-						break
-					}
-					rootsLeft := len(roots) - idx
-					perRoot := remaining / time.Duration(rootsLeft)
-					if perRoot < 250*time.Millisecond {
-						perRoot = remaining
-					}
-					rootOpts := opts
-					rootOpts.Budget = perRoot
-					if rootOpts.Timeout > perRoot {
-						rootOpts.Timeout = perRoot
-					}
-					rootOpts.IncludeFiles = settings.IncludeLargeFilesByDefault
-					emitProg(scanner.ProgressEvent{
-						Completed:   idx,
-						Total:       len(roots),
-						CurrentPath: root,
-						ElapsedMs:   time.Since(start).Milliseconds(),
-						Phase:       "overview",
-						Percent:     max(2, (idx*overviewWeight)/len(roots)),
-					})
-					obs, err := scanner.InspectRoot(budgetCtx, root, rootOpts, emitOverviewObs, nil)
-					totalCount += len(obs)
-					if err != nil && errors.Is(ctx.Err(), context.Canceled) {
-						return totalCount, ctx.Err()
-					}
-					if ctx.Err() == nil {
-						pct := ((idx + 1) * overviewWeight) / len(roots)
-						emitProg(scanner.ProgressEvent{
-							Completed:   idx + 1,
-							Total:       len(roots),
-							CurrentPath: root,
-							ElapsedMs:   time.Since(start).Milliseconds(),
-							Phase:       "overview",
-							Percent:     pct,
-						})
-					}
-				}
-			} else {
-				obs, err := scanner.Overview(budgetCtx, roots, opts, emitOverviewObs, func(p scanner.ProgressEvent) {
-					pct := 2
-					if p.Total > 0 {
-						pct = (p.Completed * overviewWeight) / p.Total
-						if pct < 2 {
-							pct = 2
-						}
-					}
-					p.Phase = "overview"
-					p.Percent = pct
-					emitProg(p)
-				})
-				totalCount += len(obs)
-				if err != nil && errors.Is(ctx.Err(), context.Canceled) {
-					return totalCount, ctx.Err()
-				}
-			}
+		res, err := scanner.FullScan(ctx, settings, roots, opts, excludedDumpPaths, emitObs, emitProg)
+		totalCount := len(res.Overview) + len(res.Dumps)
+		if ctx.Err() == nil && totalCount > 0 {
+			a.recordScanHistory(settings.Language, res.Overview, res.Dumps)
 		}
-
-		if includeDumps && ctx.Err() == nil && budgetCtx.Err() == nil {
-			dumpsStartPct := max(2, overviewWeight)
-			emitProg(scanner.ProgressEvent{
-				Completed:   0,
-				Total:       0,
-				CurrentPath: "",
-				ElapsedMs:   time.Since(start).Milliseconds(),
-				Phase:       "dumps",
-				Percent:     dumpsStartPct,
-			})
-			var excludedPaths []string
-			if a.stateDir != "" {
-				excludedPaths = append(excludedPaths, a.stateDir)
-			}
-
-			var foundDumps atomic.Int64
-			tickerStop := make(chan struct{})
-			tickerDone := make(chan struct{})
-			go func() {
-				defer close(tickerDone)
-				tk := time.NewTicker(400 * time.Millisecond)
-				defer tk.Stop()
-				span := 99 - dumpsStartPct
-				if span < 1 {
-					span = 1
-				}
-				for {
-					select {
-					case <-tickerStop:
-						return
-					case <-budgetCtx.Done():
-						return
-					case <-tk.C:
-						elapsed := time.Since(start)
-						ratio := float64(elapsed) / float64(budget)
-						if ratio > 0.95 {
-							ratio = 0.95
-						}
-						pct := dumpsStartPct + int(ratio*float64(span))
-						if pct > 99 {
-							pct = 99
-						}
-						n := int(foundDumps.Load())
-						emitProg(scanner.ProgressEvent{
-							Completed:   n,
-							Total:       n,
-							CurrentPath: "",
-							ElapsedMs:   elapsed.Milliseconds(),
-							Phase:       "dumps",
-							Percent:     pct,
-						})
-					}
-				}
-			}()
-
-			dumpObs, err := scanner.ScanDumps(budgetCtx, settings.ToDumpConfig(), a.homeDir, func(item scanner.Observation) {
-				n := int(foundDumps.Add(1))
-				item.Source = "dumps"
-				emitObs(item)
-				pct := min(99, dumpsStartPct+min(19, n*2))
-				emitProg(scanner.ProgressEvent{
-					Completed:   n,
-					Total:       n,
-					CurrentPath: item.Path,
-					ElapsedMs:   time.Since(start).Milliseconds(),
-					Phase:       "dumps",
-					Percent:     pct,
-				})
-			}, excludedPaths...)
-			close(tickerStop)
-			<-tickerDone
-			collectedDumps = dumpObs
-			totalCount += len(dumpObs)
-			if err != nil && errors.Is(ctx.Err(), context.Canceled) {
-				return totalCount, ctx.Err()
-			}
-		}
-
-		if ctx.Err() == nil {
-			if totalCount > 0 {
-				a.recordScanHistory(settings.Language, overviewObs, collectedDumps)
-			}
-			emitProg(scanner.ProgressEvent{
-				Completed:   len(roots),
-				Total:       len(roots),
-				CurrentPath: "",
-				ElapsedMs:   time.Since(start).Milliseconds(),
-				Phase:       "done",
-				Percent:     100,
-			})
-		}
-
-		return totalCount, ctx.Err()
-	})
-}
-
-// StartOverview cancels any active scan and asynchronously measures the preset macOS storage areas.
-func (a *App) StartOverview(budgetSeconds int) error {
-	budget := defaultOverviewBudget
-	if budgetSeconds > 0 {
-		budget = time.Duration(budgetSeconds) * time.Second
-	}
-	timeout := defaultAreaTimeout
-	if budget < timeout {
-		timeout = budget
-	}
-
-	roots := a.defaultRootsFn(a.homeDir)
-	opts := scanner.Options{
-		Budget:  budget,
-		Timeout: timeout,
-		HomeDir: a.homeDir,
-	}
-
-	return a.beginScan("overview", "", func(
-		ctx context.Context,
-		emitObs func(scanner.Observation),
-		emitProg func(scanner.ProgressEvent),
-	) (int, error) {
-		emitProg(scanner.ProgressEvent{
-			Completed:   0,
-			Total:       len(roots),
-			CurrentPath: "",
-			ElapsedMs:   0,
-		})
-		obs, err := scanner.Overview(ctx, roots, opts, emitObs, emitProg)
-		return len(obs), err
+		return totalCount, err
 	})
 }
 
@@ -563,9 +368,6 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 	if settings.AreaTimeoutSeconds > 0 {
 		timeout = time.Duration(settings.AreaTimeoutSeconds) * time.Second
 	}
-	if budget < timeout {
-		timeout = budget
-	}
 
 	var minFileBytes int64
 	if minFileMiB > 0 {
@@ -574,18 +376,7 @@ func (a *App) InspectRoot(root string, includeFiles bool, minFileMiB int, budget
 		minFileBytes = int64(settings.LargeFileMiB) * 1024 * 1024
 	}
 
-	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
-	opts := scanner.Options{
-		Budget:           budget,
-		Timeout:          timeout,
-		IncludeFiles:     includeFiles,
-		MinFileBytes:     minFileBytes,
-		MaxChildren:      settings.MaxChildren,
-		HomeDir:          a.homeDir,
-		ExcludedPatterns: settings.ExcludedPatterns,
-		AIEnv:            &aiEnv,
-		WorktreeStatusFn: a.worktreeStatusFn,
-	}
+	opts, _ := a.buildScannerOptions(settings, budget, timeout, includeFiles, minFileBytes)
 
 	return a.beginScan("inspect", cleanRoot, func(
 		ctx context.Context,
@@ -615,15 +406,8 @@ func (a *App) RetryArea(path string, budgetSeconds int) error {
 		budget = time.Duration(budgetSeconds) * time.Second
 	}
 
-	aiEnv := classify.ResolveAIEnv(context.Background(), a.homeDir, a.launchctlLookupFn)
-	opts := scanner.Options{
-		Workers:          1,
-		Timeout:          budget,
-		Budget:           budget,
-		HomeDir:          a.homeDir,
-		AIEnv:            &aiEnv,
-		WorktreeStatusFn: a.worktreeStatusFn,
-	}
+	opts, _ := a.buildScannerOptions(config.Settings{}, budget, budget, false, 0)
+	opts.Workers = 1
 
 	return a.beginScan("retry", cleanPath, func(
 		ctx context.Context,

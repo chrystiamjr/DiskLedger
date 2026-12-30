@@ -43,5 +43,3 @@ export function SelectDirectory(arg1:string):Promise<string>;
 export function StageToQuarantine(arg1:Array<string>):Promise<Array<quarantine.Entry>>;
 
 export function StartFullScan():Promise<void>;
-
-export function StartOverview(arg1:number):Promise<void>;

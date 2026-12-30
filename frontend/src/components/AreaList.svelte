@@ -1,6 +1,5 @@
 <script lang="ts">
   import {
-    breadcrumbLabel,
     filterByMinAgeDays,
     filterByMinDisplayMiB,
     formatAgeDays,
@@ -9,11 +8,10 @@
     formatObservationHint,
     formatStatusShort,
     hasSharedApfsBlocks,
-    isCriticalProtected,
-    pruneOverlappingPaths,
-    shortenHomePath,
     splitObservations
   } from "../lib/format";
+  import { isCriticalProtected } from "../lib/notices";
+  import { breadcrumbLabel, pruneOverlappingPaths, shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
 

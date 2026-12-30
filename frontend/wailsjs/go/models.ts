@@ -332,6 +332,10 @@ export namespace scanner {
 	    reviewPriority: number;
 	    actionMode: string;
 	    eligible: boolean;
+	    criticalProtected?: boolean;
+	    isVirtualDisk?: boolean;
+	    noticeKey?: string;
+	    noticeSeverity?: string;
 	    hint: string;
 	    hintKey?: string;
 	    guidedCommand: string;
@@ -362,6 +366,10 @@ export namespace scanner {
 	        this.reviewPriority = source["reviewPriority"];
 	        this.actionMode = source["actionMode"];
 	        this.eligible = source["eligible"];
+	        this.criticalProtected = source["criticalProtected"];
+	        this.isVirtualDisk = source["isVirtualDisk"];
+	        this.noticeKey = source["noticeKey"];
+	        this.noticeSeverity = source["noticeSeverity"];
 	        this.hint = source["hint"];
 	        this.hintKey = source["hintKey"];
 	        this.guidedCommand = source["guidedCommand"];

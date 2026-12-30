@@ -77,7 +77,3 @@ export function StageToQuarantine(arg1) {
 export function StartFullScan() {
   return window['go']['bridge']['App']['StartFullScan']();
 }
-
-export function StartOverview(arg1) {
-  return window['go']['bridge']['App']['StartOverview'](arg1);
-}

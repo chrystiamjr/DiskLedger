@@ -2,6 +2,7 @@ package quarantine
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/envolvosystems/heap-sweeper/internal/classify"
 	"github.com/envolvosystems/heap-sweeper/internal/policy"
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 // Sentinel errors returned by Manager operations.
@@ -52,11 +54,20 @@ type Entry struct {
 // Manager coordinates same-volume reversible quarantine, JSONL manifest persistence,
 // and daily append-only audit logs under stateDir.
 type Manager struct {
-	mu       sync.Mutex
-	stateDir string
-	homeDir  string
-	now      func() time.Time
-	devOf    func(path string, info os.FileInfo) (uint64, bool)
+	mu          sync.Mutex
+	stateDir    string
+	homeDir     string
+	now         func() time.Time
+	devOf       func(path string, info os.FileInfo) (uint64, bool)
+	launchctlFn classify.LaunchctlLookupFunc
+}
+
+// SetLaunchctlLookup injects a custom macOS launchctl lookup adapter used during
+// Stage safety evaluation so tests and headless callers avoid spawning launchctl.
+func (m *Manager) SetLaunchctlLookup(fn classify.LaunchctlLookupFunc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.launchctlFn = fn
 }
 
 // NewManager constructs a quarantine Manager rooted at stateDir.
@@ -137,12 +148,15 @@ func (m *Manager) Stage(paths []string) ([]Entry, error) {
 		resolvedStateDir = filepath.Clean(rs)
 	}
 
+	// Resolve ecosystem env once per Stage call using the injected launchctl adapter.
+	stageEnv := classify.ResolveEnv(context.Background(), m.homeDir, m.launchctlFn)
+
 	// Validate all requested paths before moving any item on disk.
 	candidates := make([]stageCandidate, 0, len(paths))
 	seenPaths := make(map[string]struct{}, len(paths))
 	resolvedTargets := make([]string, 0, len(paths))
 	for _, rawPath := range paths {
-		dec, evalErr := policy.EvaluateForStage(rawPath, m.homeDir)
+		dec, evalErr := policy.EvaluateForStageWithEnvConfig(rawPath, m.homeDir, stageEnv)
 		if evalErr != nil {
 			return nil, fmt.Errorf("evaluate %s: %w", rawPath, evalErr)
 		}
@@ -639,58 +653,19 @@ func (m *Manager) validateInsideQuarantine(rawTarget string) (string, string, er
 }
 
 func resolveNonExistentPath(cleanTarget string) (string, error) {
-	var tail []string
-	cur := cleanTarget
-	for {
-		if _, err := os.Lstat(cur); err == nil {
-			resolvedBase, err := filepath.EvalSymlinks(cur)
-			if err != nil {
-				return "", err
-			}
-			parts := make([]string, 0, len(tail)+1)
-			parts = append(parts, filepath.Clean(resolvedBase))
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
-			}
-			return filepath.Clean(filepath.Join(parts...)), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", os.ErrNotExist
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-	}
+	return safepath.ResolveNonExistent(cleanTarget)
 }
 
 func isStrictDescendant(target, root string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	if rel == "." || rel == ".." {
-		return false
-	}
-	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return !filepath.IsAbs(rel)
+	return safepath.IsStrictDescendant(target, root)
 }
 
 func pathsOverlap(a, b string) bool {
-	return a == b || isStrictDescendant(a, b) || isStrictDescendant(b, a)
+	return safepath.PathsOverlap(a, b)
 }
 
 func hasParentTraversal(rawPath string) bool {
-	for _, seg := range strings.Split(filepath.ToSlash(rawPath), "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return safepath.HasParentTraversal(rawPath)
 }
 
 func removeEmptyBatchDir(batchDir, resolvedRoot string) {

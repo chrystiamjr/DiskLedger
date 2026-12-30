@@ -7,16 +7,17 @@
     formatObservationHint,
     formatRiskLabel,
     formatStatusShort,
-    getAiModelNotice,
-    getCriticalWarning,
-    getGuidedCommands,
-    getRuntimeNotice,
     hasSharedApfsBlocks,
     isAttentionStatus,
     isMeaningfullySparse,
-    isVirtualDiskItem,
     sharedApfsBytes
   } from "../lib/format";
+  import {
+    getGuidedCommands,
+    isCriticalProtected,
+    isVirtualDiskItem,
+    resolveObservationNotice
+  } from "../lib/notices";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation } from "../lib/types";
 
@@ -58,9 +59,8 @@
       : ""
   );
 
-  let criticalWarning = $derived(observation ? getCriticalWarning(observation, locale) : null);
-  let aiModelNotice = $derived(observation ? getAiModelNotice(observation, locale) : null);
-  let runtimeNotice = $derived(observation ? getRuntimeNotice(observation, locale) : null);
+  let critical = $derived(observation != null && isCriticalProtected(observation));
+  let notice = $derived(observation ? resolveObservationNotice(observation, locale) : null);
   let isVmDisk = $derived(observation != null && isVirtualDiskItem(observation));
   let guidedCommands = $derived(observation ? getGuidedCommands(observation) : []);
 </script>
@@ -78,7 +78,7 @@
     <div class="insp-header">
       <h2 class="insp-title">{formatCategoryLabel(obs.category, locale)}</h2>
       <div class="insp-badges">
-        {#if criticalWarning}
+        {#if critical}
           <span class="tag danger">{t("list.tagDoNotDelete")}</span>
         {/if}
         {#if obs.app && obs.app !== "—"}
@@ -123,7 +123,7 @@
 
       <div class="kv">
         <div class="kv-label">{t("insp.riskLabel")}</div>
-        <div class="kv-val" class:danger-val={criticalWarning != null}>
+        <div class="kv-val" class:danger-val={critical}>
           {formatRiskLabel(obs.risk, locale)}
         </div>
       </div>
@@ -148,39 +148,19 @@
       </div>
     {/if}
 
-    {#if criticalWarning}
-      <div class="callout danger">
-        <div><strong>{criticalWarning.title}</strong></div>
-        <div class="callout-detail">{criticalWarning.reason}</div>
-        {#if criticalWarning.safeAlternative}
-          <div class="callout-detail">
-            <strong>{t("insp.safeAlternativeLabel")}</strong> {criticalWarning.safeAlternative}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    {#if aiModelNotice}
-      <div class="callout" class:danger={aiModelNotice.severity === "danger"} class:warn={aiModelNotice.severity === "warn"}>
-        <div><strong>{aiModelNotice.title}</strong></div>
-        <div class="callout-detail">{aiModelNotice.reason}</div>
-        <div class="callout-detail">
-          <strong>{t("insp.safeAlternativeLabel")}</strong> {aiModelNotice.safeAlternative}
-        </div>
-      </div>
-    {/if}
-
-    {#if runtimeNotice}
+    {#if notice}
       <div
         class="callout"
-        class:danger={runtimeNotice.severity === "danger"}
-        class:warn={runtimeNotice.severity === "warn"}
+        class:danger={notice.severity === "danger"}
+        class:warn={notice.severity === "warn"}
       >
-        <div><strong>{runtimeNotice.title}</strong></div>
-        <div class="callout-detail">{runtimeNotice.reason}</div>
-        <div class="callout-detail">
-          <strong>{t("insp.safeAlternativeLabel")}</strong> {runtimeNotice.safeAlternative}
-        </div>
+        <div><strong>{notice.title}</strong></div>
+        <div class="callout-detail">{notice.reason}</div>
+        {#if notice.safeAlternative}
+          <div class="callout-detail">
+            <strong>{t("insp.safeAlternativeLabel")}</strong> {notice.safeAlternative}
+          </div>
+        {/if}
       </div>
     {/if}
 

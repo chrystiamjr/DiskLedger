@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { shortenHomePath } from "../lib/format";
+  import { shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { LanguagePreference, Locale, Settings } from "../lib/types";
 
