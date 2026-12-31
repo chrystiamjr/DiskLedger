@@ -18,7 +18,8 @@ import {
   formatStagedAt,
   formatSnapshotDate,
   formatObservationHint,
-  isMeaningfullySparse
+  isMeaningfullySparse,
+  parseInlineCode
 } from "./format";
 import type { Observation } from "./types";
 
@@ -227,5 +228,25 @@ describe("label and timestamp formatters", () => {
     expect(formatSnapshotDate(0, "en-US")).toBe("");
     const unix = Math.floor(Date.UTC(2026, 11, 18, 15, 30, 0) / 1000);
     expect(formatSnapshotDate(unix, "en-US")).toContain("2026");
+  });
+});
+
+describe("parseInlineCode", () => {
+  it("splits backtick spans safely into plain and code segments", () => {
+    expect(parseInlineCode("")).toEqual([]);
+    expect(parseInlineCode("Plain text only")).toEqual([{ text: "Plain text only", code: false }]);
+    expect(parseInlineCode("Run `docker system df` now")).toEqual([
+      { text: "Run ", code: false },
+      { text: "docker system df", code: true },
+      { text: " now", code: false }
+    ]);
+    expect(parseInlineCode("`a` and `b`")).toEqual([
+      { text: "a", code: true },
+      { text: " and ", code: false },
+      { text: "b", code: true }
+    ]);
+    expect(parseInlineCode("Unmatched `backtick stays plain")).toEqual([
+      { text: "Unmatched `backtick stays plain", code: false }
+    ]);
   });
 });

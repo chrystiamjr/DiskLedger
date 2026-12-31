@@ -29,7 +29,7 @@ async function reportResult(payload) {
 }
 
 function findTab(label) {
-  return Array.from(document.querySelectorAll('[role="tab"]')).find((el) =>
+  return Array.from(document.querySelectorAll('nav button[data-nav-tab], [role="tab"]')).find((el) =>
     (el.textContent || "").includes(label)
   );
 }

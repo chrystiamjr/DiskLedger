@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button, Checkbox, ModeBadge, NoticeCallout, StorageRow, type StorageRowIndicator } from "../design-system";
   import {
     computeBarWidth,
     computeMaxAllocatedBytes,
@@ -18,7 +19,10 @@
   import { isCriticalProtected } from "../lib/notices";
   import { breadcrumbLabel, shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
-  import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
+  import type { Locale, Observation, ProgressEvent } from "../lib/types";
+
+  type SortKey = "allocated" | "path" | "action";
+  type SortDir = "asc" | "desc";
 
   interface Props {
     locale: Locale;
@@ -35,21 +39,21 @@
     includeLargeFiles: boolean;
     minFileMiB: number;
     minDisplayMiB: number;
-    snapshotCount: number;
-    snapshotsOpen: boolean;
-    canExport: boolean;
-    exporting: boolean;
+    searchFocusTick?: number;
+    staleAfterRestore?: boolean;
     onSelect: (obs: Observation) => void;
+    onActivateRow?: (obs: Observation) => void;
     onToggleCheck: (path: string, checked: boolean) => void;
+    onToggleCheckAll?: (paths: string[], checked: boolean) => void;
     onClearChecks: () => void;
     onDrill: (path: string) => void;
     onNavigateBreadcrumb: (index: number | null) => void;
     onRetry: (path: string, budgetSeconds: number) => void;
+    onRescan?: () => void;
     onBulkStage: (paths: string[]) => void;
     onToggleLargeFiles: (enabled: boolean) => void;
     onChangeMinFileMiB: (mib: number) => void;
-    onToggleSnapshots: () => void;
-    onExport: (format: ReportFormat) => void;
+    onSelectedVisibilityChange?: (hidden: boolean) => void;
   }
 
   let {
@@ -67,21 +71,21 @@
     includeLargeFiles,
     minFileMiB,
     minDisplayMiB,
-    snapshotCount,
-    snapshotsOpen,
-    canExport,
-    exporting,
+    searchFocusTick = 0,
+    staleAfterRestore = false,
     onSelect,
+    onActivateRow,
     onToggleCheck,
+    onToggleCheckAll,
     onClearChecks,
     onDrill,
     onNavigateBreadcrumb,
     onRetry,
+    onRescan,
     onBulkStage,
     onToggleLargeFiles,
     onChangeMinFileMiB,
-    onToggleSnapshots,
-    onExport
+    onSelectedVisibilityChange
   }: Props = $props();
 
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
@@ -89,35 +93,57 @@
 
   let showAllBelowMin = $state(false);
   let minAgeDays = $state(0);
+  let searchQuery = $state("");
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let sortKey = $state<SortKey>("allocated");
+  let sortDir = $state<SortDir>("desc");
+
   let showLegend = $state(false);
   let legendAnchorEl = $state<HTMLDivElement | null>(null);
-  let showExportMenu = $state(false);
-  let exportAnchorEl = $state<HTMLDivElement | null>(null);
-  let exportDisabled = $derived(isScanning || exporting || !canExport);
+  let legendBtnEl = $state<HTMLButtonElement | null>(null);
+  let legendCloseEl = $state<HTMLButtonElement | null>(null);
+  let legendPopoverEl = $state<HTMLDivElement | null>(null);
+  let legendPos = $state<{ top: number; left: number }>({ top: 92, left: 16 });
+  let focusedRowIndex = $state(0);
+  let liveAnnouncement = $state("");
+  let gridEl = $state<HTMLDivElement | null>(null);
+  let lastContextKey = "";
 
   $effect(() => {
-    if (exportDisabled && showExportMenu) {
-      showExportMenu = false;
+    const contextKey = `${mode}::${drillStack.join("\0")}`;
+    if (lastContextKey && contextKey !== lastContextKey) {
+      searchQuery = "";
+    }
+    lastContextKey = contextKey;
+  });
+
+  $effect(() => {
+    if (searchFocusTick > 0 && searchInputEl) {
+      searchInputEl.focus();
+      searchInputEl.select();
     }
   });
 
   function toggleLegend() {
     const next = !showLegend;
-    showLegend = next;
-    if (next) showExportMenu = false;
+    if (next && legendBtnEl) {
+      const rect = legendBtnEl.getBoundingClientRect();
+      const popWidth = 304;
+      const left = Math.max(12, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 12));
+      const top = Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 420));
+      legendPos = { top, left };
+      showLegend = true;
+      queueMicrotask(() => legendCloseEl?.focus());
+      return;
+    }
+    showLegend = false;
+    queueMicrotask(() => legendBtnEl?.focus());
   }
 
-  function toggleExportMenu() {
-    if (exportDisabled) return;
-    const next = !showExportMenu;
-    showExportMenu = next;
-    if (next) showLegend = false;
-  }
-
-  function handleChooseExport(format: ReportFormat) {
-    showExportMenu = false;
-    if (exportDisabled) return;
-    onExport(format);
+  function closeLegend() {
+    if (!showLegend) return;
+    showLegend = false;
+    queueMicrotask(() => legendBtnEl?.focus());
   }
 
   function handleWindowClick(event: MouseEvent) {
@@ -125,39 +151,163 @@
     if (showLegend && !(target && legendAnchorEl?.contains(target))) {
       showLegend = false;
     }
-    if (showExportMenu && !(target && exportAnchorEl?.contains(target))) {
-      showExportMenu = false;
-    }
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      if (showLegend) showLegend = false;
-      if (showExportMenu) showExportMenu = false;
+    if (event.key === "Escape" && showLegend) {
+      event.preventDefault();
+      event.stopPropagation();
+      showLegend = false;
+      legendBtnEl?.focus();
     }
   }
+
+  function handleLegendKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLegend();
+      return;
+    }
+    if (event.key === "Tab") {
+      showLegend = false;
+    }
+  }
+
+  function toggleSort(key: SortKey) {
+    if (sortKey === key) {
+      sortDir = sortDir === "desc" ? "asc" : "desc";
+    } else {
+      sortKey = key;
+      sortDir = key === "allocated" ? "desc" : "asc";
+    }
+  }
+
+  function displayLabel(obs: Observation): string {
+    return obs.displayPath || shortenHomePath(obs.path, homeDir);
+  }
+
+  function actionSortRank(obs: Observation): number {
+    if (obs.actionMode === "quarantine" && obs.eligible) return 0;
+    if (obs.actionMode === "guided") return 1;
+    if (isCriticalProtected(obs)) return 3;
+    return 2;
+  }
+
   let grouped = $derived(splitObservations(observations));
   let filteredBySize = $derived(
     showAllBelowMin
       ? { visible: grouped.measured, hiddenCount: 0 }
       : filterByMinDisplayMiB(grouped.measured, minDisplayMiB)
   );
-  let filteredByAge = $derived(filterByMinAgeDays(filteredBySize.visible, minAgeDays));
-  let measured = $derived(filteredByAge.visible);
+  let filteredByAge = $derived(
+    mode === "overview"
+      ? filterByMinAgeDays(filteredBySize.visible, minAgeDays)
+      : { visible: filteredBySize.visible, hiddenCount: 0 }
+  );
+  let filteredBySearch = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return filteredByAge.visible;
+    return filteredByAge.visible.filter((obs) => {
+      const label = displayLabel(obs).toLowerCase();
+      return (
+        label.includes(q) ||
+        obs.path.toLowerCase().includes(q) ||
+        obs.category.toLowerCase().includes(q) ||
+        (obs.app || "").toLowerCase().includes(q)
+      );
+    });
+  });
+
+  let measured = $derived.by(() => {
+    const list = [...filteredBySearch];
+    const dir = sortDir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+      const aBytes = a.allocatedBytes ?? -1;
+      const bBytes = b.allocatedBytes ?? -1;
+      if (sortKey === "allocated") {
+        return (aBytes - bBytes) * dir;
+      }
+      if (sortKey === "path") {
+        return displayLabel(a).localeCompare(displayLabel(b)) * dir;
+      }
+      const rankDiff = (actionSortRank(a) - actionSortRank(b)) * dir;
+      if (rankDiff !== 0) return rankDiff;
+      return bBytes - aBytes;
+    });
+    return list;
+  });
+
   let hiddenSmallCount = $derived(filteredBySize.hiddenCount);
   let hiddenRecentCount = $derived(filteredByAge.hiddenCount);
-  let attention = $derived(grouped.attention);
+  let attention = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return grouped.attention;
+    return grouped.attention.filter((obs) => {
+      const label = displayLabel(obs).toLowerCase();
+      return (
+        label.includes(q) ||
+        obs.path.toLowerCase().includes(q) ||
+        obs.category.toLowerCase().includes(q) ||
+        (obs.app || "").toLowerCase().includes(q)
+      );
+    });
+  });
+  let totalRows = $derived(measured.length + attention.length);
+  let hasActiveFilterEmpty = $derived(
+    observations.length > 0 &&
+      measured.length === 0 &&
+      Boolean(searchQuery.trim() || hiddenRecentCount > 0 || hiddenSmallCount > 0)
+  );
+  let eligibleMeasured = $derived(measured.filter((obs) => obs.eligible));
+  let checkedEligibleCount = $derived(
+    eligibleMeasured.filter((obs) => checkedPaths.has(obs.path)).length
+  );
+  let allEligibleChecked = $derived(
+    eligibleMeasured.length > 0 && checkedEligibleCount === eligibleMeasured.length
+  );
+  let someEligibleChecked = $derived(
+    checkedEligibleCount > 0 && checkedEligibleCount < eligibleMeasured.length
+  );
+
+  $effect(() => {
+    if (totalRows === 0) {
+      focusedRowIndex = 0;
+      return;
+    }
+    if (selectedPath) {
+      const measuredIdx = measured.findIndex((obs) => obs.path === selectedPath);
+      if (measuredIdx >= 0) {
+        focusedRowIndex = measuredIdx;
+        return;
+      }
+      const attIdx = attention.findIndex((obs) => obs.path === selectedPath);
+      if (attIdx >= 0) {
+        focusedRowIndex = measured.length + attIdx;
+        return;
+      }
+    }
+    if (focusedRowIndex >= totalRows) {
+      focusedRowIndex = totalRows - 1;
+    }
+  });
+
+  $effect(() => {
+    const selectedHidden = Boolean(
+      selectedPath &&
+        observations.some((o) => o.path === selectedPath) &&
+        !measured.some((o) => o.path === selectedPath) &&
+        !attention.some((o) => o.path === selectedPath)
+    );
+    onSelectedVisibilityChange?.(selectedHidden);
+  });
 
   let maxBytes = $derived(computeMaxAllocatedBytes(measured));
-
   let checkedSummary = $derived(summarizeCheckedObservations(measured, checkedPaths));
+  let hiddenCheckedCount = $derived(Math.max(0, checkedPaths.size - checkedSummary.count));
 
   function barWidth(obs: Observation): number {
     return computeBarWidth(obs, maxBytes);
-  }
-
-  function displayLabel(obs: Observation): string {
-    return obs.displayPath || shortenHomePath(obs.path, homeDir);
   }
 
   function rowSubtext(obs: Observation): string {
@@ -168,14 +318,41 @@
     return formatAttentionSubtext(obs, locale);
   }
 
-  function handleRowKeydown(event: KeyboardEvent, obs: Observation) {
-    if (event.target !== event.currentTarget) {
-      return;
+  function resolveIndicator(obs: Observation, critical: boolean): {
+    indicator: StorageRowIndicator;
+    title?: string;
+  } {
+    if (obs.eligible) return { indicator: "checkbox" };
+    if (critical) return { indicator: "lock", title: t("list.tagDoNotDeleteTitle") };
+    if (obs.canDrill) return { indicator: "folder", title: t("list.indicatorFolderTitle") };
+    if (obs.actionMode === "guided") {
+      return { indicator: "terminal", title: t("list.indicatorTerminalTitle") };
     }
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
+    return { indicator: "lock", title: t("list.tagReadOnly") };
+  }
+
+  function handleNavigateRow(currentIdx: number, key: "ArrowUp" | "ArrowDown" | "Home" | "End") {
+    if (totalRows === 0) return;
+    let nextIdx = currentIdx;
+    if (key === "ArrowUp") nextIdx = Math.max(0, currentIdx - 1);
+    else if (key === "ArrowDown") nextIdx = Math.min(totalRows - 1, currentIdx + 1);
+    else if (key === "Home") nextIdx = 0;
+    else if (key === "End") nextIdx = totalRows - 1;
+
+    focusedRowIndex = nextIdx;
+    const obs = nextIdx < measured.length ? measured[nextIdx] : attention[nextIdx - measured.length];
+    if (obs) {
       onSelect(obs);
     }
+    const target = gridEl?.querySelector<HTMLElement>(`[data-row-index="${nextIdx}"]`);
+    target?.focus();
+  }
+
+  function handleBlockedToggle() {
+    liveAnnouncement = "";
+    queueMicrotask(() => {
+      liveAnnouncement = t("list.blockedToggleAnnounce");
+    });
   }
 
   function handleMiBChange(event: Event) {
@@ -196,10 +373,13 @@
     <div class="breadcrumbs">
       {#if mode === "dumps"}
         <strong>{t("list.dumpsHeading")}</strong>
-      {:else if drillStack.length === 0}
-        <strong>{t("list.overviewHeading")}</strong>
-      {:else}
-        <button type="button" class="crumb-link" onclick={() => onNavigateBreadcrumb(null)}>
+      {:else if drillStack.length > 0}
+        <button
+          type="button"
+          class="crumb-link"
+          title={`${t("list.overviewCrumb")} (⌘[)`}
+          onclick={() => onNavigateBreadcrumb(null)}
+        >
           {t("list.overviewCrumb")}
         </button>
         {#each drillStack as crumb, index (crumb)}
@@ -220,17 +400,63 @@
           {/if}
         {/each}
       {/if}
+
+      {#if isScanning || mode === "dumps" || drillStack.length > 0 || hiddenSmallCount > 0 || (showAllBelowMin && minDisplayMiB > 0)}
+        <span class="meta-text">
+          {#if isScanning}
+            {#if mode === "dumps" || drillStack.length > 0}· {/if}
+            {#if retryingPath}
+              {t("list.resumingArea", { path: shortenHomePath(retryingPath, homeDir) })}
+            {:else if progress && progress.total > 0}
+              {t("list.measuring", { completed: progress.completed, total: progress.total })}
+              {#if progress.elapsedMs > 0}
+                <span class="mono"> · {formatElapsed(progress.elapsedMs, locale)}</span>
+              {/if}
+            {:else if progress && progress.elapsedMs > 0}
+              {t("list.scanning")} <span class="mono">{formatElapsed(progress.elapsedMs, locale)}</span>
+            {:else}
+              {t("list.scanning")}
+            {/if}
+          {:else if mode === "dumps"}
+            · {t("list.filesFound", { count: measured.length })}
+          {:else if drillStack.length > 0}
+            · {t("list.depthItems", { count: measured.length })}
+          {/if}
+          {#if hiddenSmallCount > 0}
+            {#if isScanning || mode === "dumps" || drillStack.length > 0} · {/if}
+            <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = true)}>
+              {t("list.showHiddenSmall", { count: hiddenSmallCount, mib: minDisplayMiB })}
+            </button>
+          {:else if showAllBelowMin && minDisplayMiB > 0}
+            {#if isScanning || mode === "dumps" || drillStack.length > 0} · {/if}
+            <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>
+              {t("list.hideSmall", { mib: minDisplayMiB })}
+            </button>
+          {/if}
+        </span>
+      {/if}
     </div>
 
-    <div class="scan-meta">
+    <div class="scan-controls">
+      <div class="search-wrap">
+        <input
+          bind:this={searchInputEl}
+          type="search"
+          class="search-input"
+          placeholder={t("list.searchPlaceholder")}
+          aria-label={t("list.searchAria")}
+          bind:value={searchQuery}
+        />
+      </div>
+
       {#if mode === "overview" && drillStack.length > 0}
-        <label class="large-files-toggle">
-          <input
-            type="checkbox"
+        <div class="large-files-toggle">
+          <Checkbox
             checked={includeLargeFiles}
-            onchange={(e) => onToggleLargeFiles(e.currentTarget.checked)}
+            ariaLabel={t("list.largeFilesCheckboxAria")}
+            onchange={onToggleLargeFiles}
           />
-          <span>{t("list.largeFilesPrefix")}</span>
+          <span class="lf-label">{t("list.largeFilesLabel")} ≥</span>
           <input
             class="mib-input mono"
             type="number"
@@ -241,114 +467,27 @@
             onchange={handleMiBChange}
             aria-label={t("list.largeFilesAria")}
           />
-          <span>MiB)</span>
-        </label>
-      {/if}
-
-      <span class="meta-text">
-        {#if isScanning}
-          {#if retryingPath}
-            {t("list.resumingArea", { path: shortenHomePath(retryingPath, homeDir) })}
-          {:else if progress && progress.total > 0}
-            {t("list.measuring", { completed: progress.completed, total: progress.total })}
-            {#if progress.elapsedMs > 0}
-              · <span class="mono">{formatElapsed(progress.elapsedMs, locale)}</span>
-            {/if}
-          {:else if progress && progress.elapsedMs > 0}
-            {t("list.scanning")} <span class="mono">{formatElapsed(progress.elapsedMs, locale)}</span>
-          {:else}
-            {t("list.scanning")}
-          {/if}
-        {:else if mode === "dumps"}
-          {t("list.filesFound", { count: measured.length })}
-        {:else if drillStack.length > 0}
-          {t("list.depthItems", { count: measured.length })}
-        {:else}
-          {t("list.areasDone", { done: measured.length, total: measured.length + attention.length })}
-        {/if}
-        {#if hiddenSmallCount > 0}
-          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = true)}>
-            {t("list.showHiddenSmall", { count: hiddenSmallCount, mib: minDisplayMiB })}
-          </button>
-        {:else if showAllBelowMin && minDisplayMiB > 0}
-          · <button type="button" class="crumb-link" onclick={() => (showAllBelowMin = false)}>
-            {t("list.hideSmall", { mib: minDisplayMiB })}
-          </button>
-        {/if}
-      </span>
-
-      {#if mode === "overview"}
-        <label class="age-filter">
-          <span class="sr-only">{t("list.ageFilterAria")}</span>
-          <select
-            class="age-select"
-            aria-label={t("list.ageFilterAria")}
-            value={minAgeDays}
-            onchange={(e) => (minAgeDays = Number.parseInt(e.currentTarget.value, 10) || 0)}
-          >
-            <option value={0}>{t("list.ageAll")}</option>
-            <option value={7}>{t("list.ageDays", { days: 7 })}</option>
-            <option value={30}>{t("list.ageDays", { days: 30 })}</option>
-            <option value={90}>{t("list.ageDays", { days: 90 })}</option>
-          </select>
-        </label>
+          <span>MiB</span>
+        </div>
       {/if}
 
       {#if mode === "overview"}
-        <button
-          type="button"
-          class="snapshot-pill"
-          class:has-snapshots={snapshotCount > 0}
-          class:active={snapshotsOpen}
-          aria-expanded={snapshotsOpen}
-          aria-label={t("snapshots.pillAria", { count: snapshotCount })}
-          onclick={onToggleSnapshots}
+        <select
+          class="age-select"
+          aria-label={t("list.ageFilterAria")}
+          value={minAgeDays}
+          onchange={(e) => (minAgeDays = Number.parseInt(e.currentTarget.value, 10) || 0)}
         >
-          {t("snapshots.pillLabel", { count: snapshotCount })}
-        </button>
+          <option value={0}>{t("list.ageAll")}</option>
+          <option value={7}>{t("list.ageDays", { days: 7 })}</option>
+          <option value={30}>{t("list.ageDays", { days: 30 })}</option>
+          <option value={90}>{t("list.ageDays", { days: 90 })}</option>
+        </select>
       {/if}
-
-      <div class="export-anchor" bind:this={exportAnchorEl}>
-        <button
-          type="button"
-          class="export-btn"
-          disabled={exportDisabled}
-          aria-expanded={showExportMenu && !exportDisabled}
-          aria-haspopup="menu"
-          aria-label={t("export.buttonAria")}
-          title={t("export.buttonAria")}
-          onclick={toggleExportMenu}
-        >
-          <span>{exporting ? t("export.exporting") : t("export.button")}</span>
-          <span class="export-caret" aria-hidden="true">▾</span>
-        </button>
-
-        {#if showExportMenu && !exportDisabled}
-          <div class="export-popover" role="menu" aria-label={t("export.menuAria")}>
-            <button
-              type="button"
-              class="export-option"
-              role="menuitem"
-              onclick={() => handleChooseExport("markdown")}
-            >
-              <strong>{t("export.markdownTitle")}</strong>
-              <span>{t("export.markdownDesc")}</span>
-            </button>
-            <button
-              type="button"
-              class="export-option"
-              role="menuitem"
-              onclick={() => handleChooseExport("json")}
-            >
-              <strong>{t("export.jsonTitle")}</strong>
-              <span>{t("export.jsonDesc")}</span>
-            </button>
-          </div>
-        {/if}
-      </div>
 
       <div class="legend-anchor" bind:this={legendAnchorEl}>
         <button
+          bind:this={legendBtnEl}
           type="button"
           class="legend-btn"
           aria-expanded={showLegend}
@@ -362,27 +501,83 @@
         </button>
 
         {#if showLegend}
-          <div class="legend-popover" role="dialog" aria-label={t("list.legendDialogAria")}>
-            <div class="legend-title">{t("list.legendTitle")}</div>
+          <div
+            bind:this={legendPopoverEl}
+            class="legend-popover"
+            role="dialog"
+            aria-label={t("list.legendDialogAria")}
+            tabindex="-1"
+            style:top={`${legendPos.top}px`}
+            style:left={`${legendPos.left}px`}
+            onkeydown={handleLegendKeydown}
+          >
+            <div class="legend-header">
+              <div class="legend-title">{t("list.legendTitle")}</div>
+              <button
+                bind:this={legendCloseEl}
+                type="button"
+                class="legend-close"
+                aria-label={t("list.legendCloseAria")}
+                onclick={closeLegend}
+              >
+                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                  <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
             <div class="legend-item">
-              <span class="legend-swatch blue" aria-hidden="true"></span>
+              <span class="legend-swatch blue" aria-hidden="true">
+                <svg width="9" height="9" viewBox="0 0 10 10" fill="none">
+                  <path d="M2 5.2L4.1 7.3L8.2 2.8" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
               <div>
                 <strong>{t("list.legendBlueTitle")}</strong>
                 <p>{t("list.legendBlueDesc")}</p>
               </div>
             </div>
             <div class="legend-item">
-              <span class="legend-swatch red" aria-hidden="true"></span>
+              <span class="legend-swatch folder" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                  <path d="M1.8 3.6C1.8 3.05 2.25 2.6 2.8 2.6H5.3L6.6 4.1H11.2C11.75 4.1 12.2 4.55 12.2 5.1V10.4C12.2 10.95 11.75 11.4 11.2 11.4H2.8C2.25 11.4 1.8 10.95 1.8 10.4V3.6Z" stroke="currentColor" stroke-width="1.3" />
+                </svg>
+              </span>
               <div>
-                <strong>{t("list.legendRedTitle")}</strong>
-                <p>{t("list.legendRedDesc")}</p>
+                <strong>{t("list.legendFolderTitle")}</strong>
+                <p>{t("list.legendFolderDesc")}</p>
               </div>
             </div>
             <div class="legend-item">
-              <span class="legend-swatch gray" aria-hidden="true"></span>
+              <span class="legend-swatch amber-icon" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                  <path d="M2.2 3.2L5.6 6.6L2.2 10M6.8 10.5H11.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <div>
+                <strong>{t("list.legendAmberTitle")}</strong>
+                <p>{t("list.legendAmberDesc")}</p>
+              </div>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch gray-icon" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+                  <path d="M4.2 6.2V4.7C4.2 3.15 5.45 1.9 7 1.9C8.55 1.9 9.8 3.15 9.8 4.7V6.2M3.3 6.2H10.7C11.14 6.2 11.5 6.56 11.5 7V11.3C11.5 11.74 11.14 12.1 10.7 12.1H3.3C2.86 12.1 2.5 11.74 2.5 11.3V7C2.5 6.56 2.86 6.2 3.3 6.2Z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
               <div>
                 <strong>{t("list.legendGrayTitle")}</strong>
                 <p>{t("list.legendGrayDesc")}</p>
+              </div>
+            </div>
+            <div class="legend-item">
+              <span class="legend-swatch red" aria-hidden="true">
+                <svg width="9" height="9" viewBox="0 0 14 14" fill="none">
+                  <path d="M4.2 6.2V4.7C4.2 3.15 5.45 1.9 7 1.9C8.55 1.9 9.8 3.15 9.8 4.7V6.2M3.3 6.2H10.7C11.14 6.2 11.5 6.56 11.5 7V11.3C11.5 11.74 11.14 12.1 10.7 12.1H3.3C2.86 12.1 2.5 11.74 2.5 11.3V7C2.5 6.56 2.86 6.2 3.3 6.2Z" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+              <div>
+                <strong>{t("list.legendRedTitle")}</strong>
+                <p>{t("list.legendRedDesc")}</p>
               </div>
             </div>
           </div>
@@ -391,15 +586,50 @@
     </div>
   </div>
 
-  <div class="list-header" aria-hidden="true">
-    <span></span>
-    <span class="align-right">{t("list.colAllocated")}</span>
-    <span>{t("list.colPath")}</span>
-    <span class="align-right">{t("list.colAction")}</span>
-  </div>
+  {#if staleAfterRestore && mode === "overview" && drillStack.length === 0}
+    <div class="stale-restore-banner">
+      <NoticeCallout tone="neutral" role="status">
+        <span>{t("list.staleAfterRestore")}</span>
+        {#snippet actions()}
+          {#if onRescan}
+            <Button variant="subtle" onclick={onRescan}>
+              {t("topbar.rescan")}
+            </Button>
+          {/if}
+        {/snippet}
+      </NoticeCallout>
+    </div>
+  {/if}
 
-  <div class="rows" role="listbox" aria-label={t("list.listboxAria")}>
-    {#if observations.length === 0}
+  {#if hasActiveFilterEmpty && attention.length > 0}
+    <div class="filter-empty-banner" role="status">
+      <div class="filter-empty-copy">
+        {#if searchQuery.trim()}
+          <span>{t("history.noFilterMatches")}</span>
+        {:else if hiddenRecentCount > 0}
+          <span>{t("list.allNewerThanAgeTitle", { count: hiddenRecentCount, days: minAgeDays })}</span>
+        {:else}
+          <span>{t("list.allBelowMinTitle", { count: hiddenSmallCount, mib: minDisplayMiB })}</span>
+        {/if}
+      </div>
+      {#if searchQuery.trim()}
+        <Button variant="secondary" onclick={() => (searchQuery = "")}>
+          {t("list.searchClear")}
+        </Button>
+      {:else if hiddenRecentCount > 0}
+        <Button variant="secondary" onclick={() => (minAgeDays = 0)}>
+          {t("list.clearAgeFilter")}
+        </Button>
+      {:else}
+        <Button variant="secondary" onclick={() => (showAllBelowMin = true)}>
+          {t("list.showAll", { count: hiddenSmallCount })}
+        </Button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if observations.length === 0}
+    <div class="rows-empty-wrap">
       <div class="empty-state">
         {#if isScanning}
           <p class="empty-title">
@@ -417,190 +647,290 @@
           <p class="empty-sub">{t("list.emptyDefaultSub")}</p>
         {/if}
       </div>
-    {:else if measured.length === 0 && attention.length === 0 && hiddenRecentCount > 0}
-      <div class="empty-state">
-        <p class="empty-title">
-          {t("list.allNewerThanAgeTitle", { count: hiddenRecentCount, days: minAgeDays })}
-        </p>
-        <p class="empty-sub">{t("list.allNewerThanAgeSub")}</p>
-        <button
-          type="button"
-          class="btn"
-          style="margin-top: 8px"
-          onclick={() => (minAgeDays = 0)}
-        >
-          {t("list.clearAgeFilter")}
-        </button>
-      </div>
-    {:else if measured.length === 0 && attention.length === 0 && hiddenSmallCount > 0}
-      <div class="empty-state">
-        <p class="empty-title">
-          {t("list.allBelowMinTitle", { count: hiddenSmallCount, mib: minDisplayMiB })}
-        </p>
-        <p class="empty-sub">{t("list.allBelowMinSub")}</p>
-        <button
-          type="button"
-          class="btn"
-          style="margin-top: 8px"
-          onclick={() => (showAllBelowMin = true)}
-        >
-          {t("list.showAll", { count: hiddenSmallCount })}
-        </button>
-      </div>
-    {:else}
-      {#each measured as obs (obs.path)}
-        {@const pct = barWidth(obs)}
-        {@const isSelected = selectedPath === obs.path}
-        {@const critical = isCriticalProtected(obs)}
-        <div
-          class="row"
-          class:selected={isSelected}
-          role="option"
-          aria-selected={isSelected}
-          tabindex="0"
-          onclick={() => onSelect(obs)}
-          onkeydown={(e) => handleRowKeydown(e, obs)}
-        >
-          <div class="row-check">
-            {#if obs.eligible}
-              <input
-                type="checkbox"
-                checked={checkedPaths.has(obs.path)}
-                aria-label={t("list.selectAria", { label: displayLabel(obs) })}
-                onclick={(e) => e.stopPropagation()}
-                onchange={(e) => onToggleCheck(obs.path, e.currentTarget.checked)}
+    </div>
+  {:else if hasActiveFilterEmpty && attention.length === 0}
+    <div class="rows-empty-wrap">
+      {#if searchQuery.trim()}
+        <div class="empty-state">
+          <p class="empty-title">{t("history.noFilterMatches")}</p>
+          <div class="empty-action">
+            <Button variant="secondary" onclick={() => (searchQuery = "")}>
+              {t("list.searchClear")}
+            </Button>
+          </div>
+        </div>
+      {:else if hiddenRecentCount > 0}
+        <div class="empty-state">
+          <p class="empty-title">
+            {t("list.allNewerThanAgeTitle", { count: hiddenRecentCount, days: minAgeDays })}
+          </p>
+          <p class="empty-sub">{t("list.allNewerThanAgeSub")}</p>
+          <div class="empty-action">
+            <Button variant="secondary" onclick={() => (minAgeDays = 0)}>
+              {t("list.clearAgeFilter")}
+            </Button>
+          </div>
+        </div>
+      {:else}
+        <div class="empty-state">
+          <p class="empty-title">
+            {t("list.allBelowMinTitle", { count: hiddenSmallCount, mib: minDisplayMiB })}
+          </p>
+          <p class="empty-sub">{t("list.allBelowMinSub")}</p>
+          <div class="empty-action">
+            <Button variant="secondary" onclick={() => (showAllBelowMin = true)}>
+              {t("list.showAll", { count: hiddenSmallCount })}
+            </Button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <div bind:this={gridEl} class="area-grid" role="grid" aria-label={t("list.listboxAria")}>
+      <div class="list-header" role="rowgroup">
+        <div class="list-header-row" role="row">
+          <div role="columnheader" class="col-check-head">
+            <span class="sr-only">{t("list.colSelection")}</span>
+            {#if eligibleMeasured.length > 0 && onToggleCheckAll}
+              <Checkbox
+                checked={allEligibleChecked}
+                indeterminate={someEligibleChecked}
+                ariaLabel={t("list.selectAllAria")}
+                onchange={(checked) =>
+                  onToggleCheckAll(
+                    eligibleMeasured.map((o) => o.path),
+                    checked
+                  )}
               />
             {/if}
           </div>
-
-          <div class="row-size">
-            <div>{formatBinaryBytes(obs.allocatedBytes, locale)}</div>
-            {#if hasSharedApfsBlocks(obs)}
-              <div class="row-private" title={t("list.reclaimableTitle")}>
-                {t("list.reclaimableShort", { size: formatBinaryBytes(obs.privateBytes, locale) })}
-              </div>
-            {/if}
-          </div>
-
-          <div class="row-main">
-            <div class="row-path" title={obs.path}>{displayLabel(obs)}</div>
-            <div class="row-sub" title={rowSubtext(obs)}>{rowSubtext(obs)}</div>
-            {#if pct > 0}
-              <div class="bar-track" aria-hidden="true">
-                <div
-                  class="bar-fill"
-                  class:critical
-                  class:muted={!critical && (obs.actionMode !== "quarantine" || !obs.eligible)}
-                  style:width={`${pct}%`}
-                ></div>
-              </div>
-            {/if}
-          </div>
-
-          <div class="row-action">
-            {#if obs.canDrill}
-              {#if critical}
-                <span class="tag danger" title={t("list.tagCriticalTitle")}>
-                  {t("list.tagCritical")}
-                </span>
-              {/if}
-              <button
-                type="button"
-                class="btn btn-subtle"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onDrill(obs.path);
-                }}
-              >
-                {t("list.btnOpen")}
-              </button>
-            {:else if critical}
-              <span class="tag danger" title={t("list.tagDoNotDeleteTitle")}>
-                {t("list.tagDoNotDelete")}
-              </span>
-            {:else if obs.actionMode === "quarantine" && obs.eligible}
-              <span class="tag safe">{t("list.tagReversible")}</span>
-            {:else if obs.actionMode === "guided"}
-              <span class="tag">{t("list.tagGuided")}</span>
-            {:else}
-              <span class="tag">{t("list.tagReadOnly")}</span>
-            {/if}
-          </div>
-        </div>
-      {/each}
-
-      {#if attention.length > 0}
-        <div class="section-divider">
-          <span>{t("list.attentionDivider", { count: attention.length })}</span>
-        </div>
-
-        {#each attention as obs (obs.path)}
-          {@const isSelected = selectedPath === obs.path}
-          {@const isRetrying = retryingPath === obs.path}
           <div
-            class="row"
-            class:selected={isSelected}
-            role="option"
-            aria-selected={isSelected}
-            tabindex="0"
-            onclick={() => onSelect(obs)}
-            onkeydown={(e) => handleRowKeydown(e, obs)}
+            role="columnheader"
+            class="col-sort-head align-right"
+            aria-sort={sortKey === "allocated" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
           >
-            <div class="row-check"></div>
+            <button
+              type="button"
+              class="sort-btn align-right"
+              aria-label={t("list.sortAllocatedAria")}
+              onclick={() => toggleSort("allocated")}
+            >
+              <span>{t("list.colAllocated")}</span>
+              {#if sortKey === "allocated"}
+                <svg class="sort-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d={sortDir === "desc" ? "M2.5 3.8L5 6.3L7.5 3.8" : "M2.5 6.2L5 3.7L7.5 6.2"} stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              {/if}
+            </button>
+          </div>
+          <div
+            role="columnheader"
+            class="col-sort-head"
+            aria-sort={sortKey === "path" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+          >
+            <button
+              type="button"
+              class="sort-btn"
+              aria-label={t("list.sortPathAria")}
+              onclick={() => toggleSort("path")}
+            >
+              <span>{t("list.colPath")}</span>
+              {#if sortKey === "path"}
+                <svg class="sort-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d={sortDir === "desc" ? "M2.5 3.8L5 6.3L7.5 3.8" : "M2.5 6.2L5 3.7L7.5 6.2"} stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              {/if}
+            </button>
+          </div>
+          <div
+            role="columnheader"
+            class="col-sort-head align-right"
+            aria-sort={sortKey === "action" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+          >
+            <button
+              type="button"
+              class="sort-btn align-right"
+              aria-label={t("list.sortActionAria")}
+              onclick={() => toggleSort("action")}
+            >
+              <span>{t("list.colAction")}</span>
+              {#if sortKey === "action"}
+                <svg class="sort-caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d={sortDir === "desc" ? "M2.5 3.8L5 6.3L7.5 3.8" : "M2.5 6.2L5 3.7L7.5 6.2"} stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              {/if}
+            </button>
+          </div>
+        </div>
+      </div>
 
-            <div class="row-size warn-text">{formatStatusShort(obs.status, locale)}</div>
-
-            <div class="row-main">
-              <div class="row-path" title={obs.path}>{displayLabel(obs)}</div>
-              <div class="row-sub" title={attentionSubtext(obs)}>{attentionSubtext(obs)}</div>
-            </div>
-
-            <div class="row-action">
-              {#if obs.status === "timeout" || obs.status === "not_scanned" || obs.status === "cancelled"}
-                <button
-                  type="button"
-                  class="btn btn-subtle"
-                  disabled={isRetrying}
+      <div class="rows" role="rowgroup">
+        {#each measured as obs, idx (obs.path)}
+          {@const pct = barWidth(obs)}
+          {@const isSelected = selectedPath === obs.path}
+          {@const critical = isCriticalProtected(obs)}
+          {@const ind = resolveIndicator(obs, critical)}
+          <StorageRow
+            title={displayLabel(obs)}
+            titleTooltip={obs.path}
+            subtitle={rowSubtext(obs)}
+            sizeText={formatBinaryBytes(obs.allocatedBytes, locale)}
+            sizeSubtext={hasSharedApfsBlocks(obs)
+              ? t("list.reclaimableShort", { size: formatBinaryBytes(obs.privateBytes, locale) })
+              : undefined}
+            sizeSubtextTitle={hasSharedApfsBlocks(obs) ? t("list.reclaimableTitle") : undefined}
+            barPercent={pct}
+            barTone={critical
+              ? "danger"
+              : obs.actionMode !== "quarantine" || !obs.eligible
+                ? "muted"
+                : "primary"}
+            eligible={obs.eligible}
+            indicator={ind.indicator}
+            indicatorTitle={ind.title}
+            checked={checkedPaths.has(obs.path)}
+            checkboxAriaLabel={t("list.selectAria", { label: displayLabel(obs) })}
+            selected={isSelected}
+            rowIndex={idx}
+            tabIndex={focusedRowIndex === idx ? 0 : -1}
+            onSelect={() => {
+              focusedRowIndex = idx;
+              onSelect(obs);
+            }}
+            onDoubleClick={obs.canDrill ? () => onDrill(obs.path) : undefined}
+            onActivate={!obs.canDrill ? () => onActivateRow?.(obs) : undefined}
+            onToggleCheck={(next) => onToggleCheck(obs.path, next)}
+            onNavigate={(key) => handleNavigateRow(idx, key)}
+            onBlockedToggle={handleBlockedToggle}
+          >
+            {#snippet trailing()}
+              {#if obs.canDrill}
+                <Button
+                  variant="subtle"
+                  tabIndex={focusedRowIndex === idx ? 0 : -1}
                   onclick={(e) => {
                     e.stopPropagation();
-                    onRetry(obs.path, 120);
+                    onDrill(obs.path);
                   }}
                 >
-                  {isRetrying ? t("list.btnResuming") : t("list.btnResume")}
-                </button>
-              {:else if obs.status === "permission_denied"}
-                <span class="tag warn">{t("list.tagFullDiskAccess")}</span>
+                  {t("list.btnOpen")}
+                </Button>
+              {:else if critical}
+                <ModeBadge
+                  tone="protected"
+                  label={t("list.tagDoNotDelete")}
+                  title={t("list.tagDoNotDeleteTitle")}
+                />
+              {:else if obs.actionMode === "quarantine" && obs.eligible}
+                <ModeBadge tone="reversible" label={t("list.tagReversible")} />
+              {:else if obs.actionMode === "guided"}
+                <ModeBadge tone="guided" label={t("list.tagGuided")} />
+              {:else}
+                <ModeBadge tone="neutral" label={t("list.tagReadOnly")} />
               {/if}
+            {/snippet}
+          </StorageRow>
+        {/each}
+
+        {#if attention.length > 0}
+          <div class="section-divider-row" role="row">
+            <div class="section-divider" role="gridcell" aria-colspan="4">
+              {t("list.attentionDivider", { count: attention.length })}
             </div>
           </div>
-        {/each}
-      {/if}
-    {/if}
-  </div>
+
+          {#each attention as obs, aIdx (obs.path)}
+            {@const rowIdx = measured.length + aIdx}
+            {@const isSelected = selectedPath === obs.path}
+            {@const isRetrying = retryingPath === obs.path}
+            <StorageRow
+              title={displayLabel(obs)}
+              titleTooltip={obs.path}
+              subtitle={attentionSubtext(obs)}
+              sizeText={formatStatusShort(obs.status, locale)}
+              sizeWarn={true}
+              eligible={false}
+              indicator={obs.status === "permission_denied" ? "lock" : "none"}
+              indicatorTitle={obs.status === "permission_denied" ? t("list.tagFullDiskAccess") : undefined}
+              selected={isSelected}
+              rowIndex={rowIdx}
+              tabIndex={focusedRowIndex === rowIdx ? 0 : -1}
+              onSelect={() => {
+                focusedRowIndex = rowIdx;
+                onSelect(obs);
+              }}
+              onNavigate={(key) => handleNavigateRow(rowIdx, key)}
+              onBlockedToggle={handleBlockedToggle}
+            >
+              {#snippet trailing()}
+                {#if obs.status === "timeout" || obs.status === "not_scanned" || obs.status === "cancelled"}
+                  <Button
+                    variant="subtle"
+                    tabIndex={focusedRowIndex === rowIdx ? 0 : -1}
+                    disabled={isRetrying}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      onRetry(obs.path, 120);
+                    }}
+                  >
+                    {isRetrying ? t("list.btnResuming") : t("list.btnResume")}
+                  </Button>
+                {:else if obs.status === "permission_denied"}
+                  <ModeBadge tone="guided" label={t("list.tagFullDiskAccess")} />
+                {/if}
+              {/snippet}
+            </StorageRow>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <div class="sr-only" aria-live="polite">{liveAnnouncement}</div>
 
   <div class="list-footer">
     {#if checkedSummary.count === 0}
-      <span>{t("list.footerEmpty")}</span>
-      <span class="mono footer-note">{t("list.footerNote")}</span>
-    {:else}
       <span>
+        {t("list.footerEmpty")}
+        {#if hiddenCheckedCount > 0}
+          <span class="hidden-sel-note"> · {t("list.hiddenSelectedNote", { count: hiddenCheckedCount })}</span>
+        {/if}
+      </span>
+      {#if hiddenCheckedCount > 0}
+        <Button variant="subtle" disabled={stagingBusy} onclick={onClearChecks}>
+          {t("list.btnClear")}
+        </Button>
+      {:else}
+        <span class="mono footer-note">{t("list.footerNote")}</span>
+      {/if}
+    {:else}
+      <span class="mono footer-selected">
         {t("list.footerSelected", {
           count: checkedSummary.count,
           size: formatBinaryBytes(checkedSummary.bytes, locale)
         })}
+        {#if hiddenCheckedCount > 0}
+          <span class="hidden-sel-note"> · {t("list.hiddenSelectedNote", { count: hiddenCheckedCount })}</span>
+        {/if}
       </span>
       <div class="footer-actions">
-        <button type="button" class="btn btn-subtle" disabled={stagingBusy} onclick={onClearChecks}>
-          {t("list.btnClear")}
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary"
+        <Button variant="subtle" disabled={stagingBusy} onclick={onClearChecks}>
+          {hiddenCheckedCount > 0
+            ? t("list.btnClearAll", { count: checkedPaths.size })
+            : t("list.btnClear")}
+        </Button>
+        <Button
+          variant="primary"
+          class="stage-cta"
           disabled={stagingBusy}
           onclick={() => onBulkStage(checkedSummary.paths)}
         >
-          {stagingBusy ? t("list.btnStaging") : t("list.btnStage")}
-        </button>
+          {stagingBusy
+            ? t("list.btnStaging")
+            : hiddenCheckedCount > 0
+              ? t("list.btnStageVisible", { count: checkedSummary.count })
+              : t("list.btnStage")}
+        </Button>
       </div>
     {/if}
   </div>
@@ -613,80 +943,448 @@
     min-width: 0;
     min-height: 0;
     height: 100%;
-    background: var(--surface);
+    background: var(--color-surface);
   }
 
   .subbar {
-    padding: 8px 14px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    min-height: 38px;
-    flex-shrink: 0;
+    gap: 8px;
     flex-wrap: wrap;
+    flex-shrink: 0;
   }
 
   .breadcrumbs {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--text-secondary);
+    gap: 5px;
+    font-size: var(--text-xs);
+    color: var(--color-text);
     min-width: 0;
     flex-wrap: wrap;
-  }
-
-  .breadcrumbs strong {
-    color: var(--text-primary);
-    font-weight: 600;
   }
 
   .crumb-link {
     border: 0;
     background: transparent;
-    color: var(--accent);
-    font-family: inherit;
-    font-size: 12px;
+    color: var(--color-primary-text);
+    font: inherit;
     padding: 0;
     cursor: pointer;
   }
 
   .crumb-link:hover {
     text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .crumb-sep {
-    color: var(--text-tertiary);
+    color: var(--color-text-tertiary);
   }
 
   .crumb-current {
-    color: var(--text-primary);
-    font-weight: 500;
-    max-width: 340px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .scan-meta {
-    font-size: 11.5px;
-    color: var(--text-secondary);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
+    color: var(--color-text);
+    font-weight: var(--font-weight-semibold);
   }
 
   .meta-text {
+    color: var(--color-text-tertiary);
+  }
+
+  .scan-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+  }
+
+  .search-wrap {
+    display: flex;
+    align-items: center;
+  }
+
+  .search-input {
+    width: 148px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+  }
+
+  .search-input::placeholder {
+    color: var(--color-text-tertiary);
+  }
+
+  .search-input:focus-visible {
+    outline: 2px solid var(--color-primary-text);
+    outline-offset: 1px;
+  }
+
+  .large-files-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--color-text-secondary);
+  }
+
+  .mib-input {
+    width: 56px;
+    font-size: var(--text-xs);
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface);
+    color: var(--color-text);
+    text-align: right;
+  }
+
+  .age-select {
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+
+  .age-select:hover {
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+  }
+
+  .legend-anchor {
+    position: relative;
+  }
+
+  .legend-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    font-family: var(--font-ui);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
     white-space: nowrap;
   }
 
-  .age-filter {
+  .legend-btn:hover {
+    background: var(--color-subtle);
+    color: var(--color-text);
+  }
+
+  .legend-icon {
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border-strong);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1;
+  }
+
+  .legend-popover {
+    position: fixed;
+    z-index: 45;
+    width: 304px;
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-overlay);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .legend-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .legend-close {
+    border: 0;
+    background: transparent;
+    color: var(--color-text-secondary);
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .legend-close:hover {
+    background: var(--color-subtle);
+    color: var(--color-text);
+  }
+
+  .legend-title {
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text);
+  }
+
+  .legend-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: var(--text-xs);
+  }
+
+  .legend-item strong {
+    display: block;
+    color: var(--color-text);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .legend-item p {
+    margin: 2px 0 0;
+    color: var(--color-text-secondary);
+    line-height: var(--leading-normal);
+  }
+
+  .legend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    margin-top: 3px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .legend-swatch.blue {
+    background: var(--color-primary-text);
+  }
+
+  .legend-swatch.folder,
+  .legend-swatch.gray-icon {
+    color: var(--color-text-secondary);
+  }
+
+  .legend-swatch.amber-icon {
+    color: var(--color-warn);
+  }
+
+  .legend-swatch.red {
+    background: var(--color-danger);
+  }
+
+  .stale-restore-banner {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg);
+    flex-shrink: 0;
+  }
+
+  .filter-empty-banner {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+    flex-shrink: 0;
+  }
+
+  .filter-empty-copy {
+    min-width: 0;
+  }
+
+  .rows-empty-wrap {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .area-grid {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .list-header {
+    flex-shrink: 0;
+  }
+
+  .list-header-row {
+    display: grid;
+    grid-template-columns: 24px 96px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    height: 32px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-medium);
+    color: var(--color-text-tertiary);
+  }
+
+  .col-check-head {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+  }
+
+  .col-sort-head {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .col-sort-head.align-right {
+    justify-content: flex-end;
+  }
+
+  .sort-btn {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    min-height: 24px;
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    text-align: left;
+  }
+
+  .sort-btn:hover {
+    color: var(--color-text);
+  }
+
+  .sort-btn.align-right {
+    justify-content: flex-end;
+    text-align: right;
+  }
+
+  .sort-caret {
+    font-size: var(--text-xs);
+    color: var(--color-primary-text);
+  }
+
+  .rows {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .section-divider {
+    padding: 8px 14px;
+    background: var(--color-bg);
+    border-bottom: 1px solid var(--color-border);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-warn);
+  }
+
+  .empty-state {
+    padding: 48px 24px;
+    text-align: center;
+    max-width: 440px;
+    margin: 0 auto;
+  }
+
+  .empty-title {
+    margin: 0 0 6px;
+    font-size: var(--text-md);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-text);
+  }
+
+  .empty-sub {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+  }
+
+  .empty-action {
+    margin-top: 12px;
+  }
+
+  .list-footer {
+    min-height: 50px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+    flex-shrink: 0;
+  }
+
+  .list-footer > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+
+  .footer-note {
+    color: var(--color-text-tertiary);
+    text-align: right;
+    flex: 0 1 auto;
+  }
+
+  .footer-selected {
+    color: var(--color-text);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .hidden-sel-note {
+    color: var(--color-warn);
+    font-weight: var(--font-weight-medium);
+  }
+
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .footer-actions :global(.stage-cta) {
+    min-width: 112px;
   }
 
   .sr-only {
@@ -699,443 +1397,5 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
-  }
-
-  .age-select {
-    font-family: var(--font-ui);
-    font-size: 11px;
-    font-weight: 500;
-    padding: 2px 8px;
-    border-radius: 99px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    color: var(--text-secondary);
-    cursor: pointer;
-  }
-
-  .age-select:hover {
-    color: var(--text-primary);
-    background: var(--row-hover);
-  }
-
-  .snapshot-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 9px;
-    border-radius: 99px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    color: var(--text-secondary);
-    font-family: var(--font-ui);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .snapshot-pill:hover {
-    color: var(--text-primary);
-    background: var(--row-hover);
-  }
-
-  .snapshot-pill.has-snapshots {
-    color: var(--warn);
-    background: var(--warn-bg);
-    border-color: var(--warn-border);
-  }
-
-  .snapshot-pill.has-snapshots:hover {
-    filter: brightness(0.97);
-  }
-
-  .snapshot-pill.active {
-    box-shadow: inset 0 0 0 1px currentColor;
-  }
-
-  .export-anchor {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .export-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 9px;
-    border-radius: 99px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    color: var(--text-secondary);
-    font-family: var(--font-ui);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .export-btn:hover:not(:disabled) {
-    color: var(--text-primary);
-    background: var(--row-hover);
-  }
-
-  .export-btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .export-caret {
-    font-size: 9px;
-    line-height: 1;
-  }
-
-  .export-popover {
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    width: 264px;
-    padding: 6px;
-    border-radius: 8px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    text-align: left;
-  }
-
-  .export-option {
-    width: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    padding: 8px 9px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-primary);
-    font-family: var(--font-ui);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .export-option:hover {
-    background: var(--row-hover);
-  }
-
-  .export-option:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
-  .export-option strong {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .export-option span {
-    font-size: 11px;
-    line-height: 1.35;
-    color: var(--text-secondary);
-  }
-
-  .legend-anchor {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .legend-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 8px 2px 5px;
-    border-radius: 99px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    color: var(--text-secondary);
-    font-family: var(--font-ui);
-    font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .legend-btn:hover {
-    color: var(--text-primary);
-    background: var(--row-hover);
-  }
-
-  .legend-icon {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 1px solid var(--border-strong);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 10px;
-    font-weight: 600;
-    line-height: 1;
-  }
-
-  .legend-popover {
-    position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    width: 312px;
-    padding: 12px 13px;
-    border-radius: 8px;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    text-align: left;
-  }
-
-  .legend-title {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .legend-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-  }
-
-  .legend-item strong {
-    display: block;
-    font-size: 11.5px;
-    color: var(--text-primary);
-    margin-bottom: 2px;
-  }
-
-  .legend-item p {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.4;
-    color: var(--text-secondary);
-  }
-
-  .legend-swatch {
-    width: 16px;
-    height: 5px;
-    border-radius: 3px;
-    margin-top: 5px;
-    flex-shrink: 0;
-  }
-
-  .legend-swatch.blue {
-    background: var(--accent);
-  }
-
-  .legend-swatch.red {
-    background: var(--danger);
-  }
-
-  .legend-swatch.gray {
-    background: var(--text-tertiary);
-  }
-
-  .large-files-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11.5px;
-    color: var(--text-primary);
-    cursor: pointer;
-  }
-
-  .mib-input {
-    width: 62px;
-    padding: 2px 5px;
-    font-size: 11.5px;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    background: var(--surface-subtle);
-    color: var(--text-primary);
-    text-align: right;
-  }
-
-  .list-header {
-    display: grid;
-    grid-template-columns: 24px 108px minmax(0, 1fr) 144px;
-    gap: 10px;
-    padding: 7px 14px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-tertiary);
-    border-bottom: 1px solid var(--border);
-    background: var(--surface-subtle);
-    flex-shrink: 0;
-  }
-
-  .align-right {
-    text-align: right;
-  }
-
-  .rows {
-    flex: 1;
-    overflow-y: auto;
-    min-height: 0;
-  }
-
-  .row {
-    display: grid;
-    grid-template-columns: 24px 108px minmax(0, 1fr) 144px;
-    gap: 10px;
-    align-items: center;
-    padding: 9px 14px;
-    border-bottom: 1px solid var(--border);
-    cursor: pointer;
-  }
-
-  .row:hover {
-    background: var(--row-hover);
-  }
-
-  .row.selected {
-    background: var(--row-selected);
-  }
-
-  .row-check {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .row-size {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    font-size: 12px;
-    text-align: right;
-    color: var(--text-primary);
-    white-space: nowrap;
-  }
-
-  .row-size.warn-text {
-    color: var(--warn);
-    font-weight: 500;
-    font-size: 11px;
-  }
-
-  .row-private {
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--text-secondary);
-    margin-top: 1px;
-  }
-
-  .row-main {
-    min-width: 0;
-  }
-
-  .row-path {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-primary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .row-sub {
-    font-size: 11.5px;
-    color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    margin-top: 1px;
-  }
-
-  .bar-track {
-    height: 4px;
-    background: var(--canvas);
-    border-radius: 2px;
-    margin-top: 5px;
-    overflow: hidden;
-  }
-
-  .bar-fill {
-    height: 100%;
-    background: var(--accent);
-    border-radius: 2px;
-  }
-
-  .bar-fill.muted {
-    background: var(--text-tertiary);
-  }
-
-  .bar-fill.critical {
-    background: var(--danger);
-  }
-
-  .row-action {
-    display: flex;
-    justify-content: flex-end;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .section-divider {
-    padding: 7px 14px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--warn);
-    background: var(--warn-bg);
-    border-bottom: 1px solid var(--warn-border);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-  }
-
-  .empty-state {
-    padding: 48px 24px;
-    text-align: center;
-    color: var(--text-secondary);
-  }
-
-  .empty-title {
-    margin: 0 0 6px;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .empty-sub {
-    margin: 0;
-    font-size: 12px;
-  }
-
-  .list-footer {
-    padding: 9px 14px;
-    background: var(--surface-subtle);
-    border-top: 1px solid var(--border);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    font-size: 12px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  .footer-note {
-    font-size: 11px;
-    color: var(--text-tertiary);
-  }
-
-  .footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
   }
 </style>
