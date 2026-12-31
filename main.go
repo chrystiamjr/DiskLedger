@@ -27,17 +27,17 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		BackgroundColour: &options.RGBA{R: 245, G: 245, B: 247, A: 255},
+		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		OnStartup:        app.Startup,
 		OnShutdown:       app.Shutdown,
 		Bind: []interface{}{
 			app,
 		},
 		Mac: &mac.Options{
-			TitleBar:                     mac.TitleBarDefault(),
+			TitleBar:                     mac.TitleBarHiddenInset(),
 			Appearance:                   mac.DefaultAppearance,
-			WebviewIsTransparent:         false,
-			WindowIsTranslucent:          false,
+			WebviewIsTransparent:         true,
+			WindowIsTranslucent:          true,
 			DisableEscapeExitsFullscreen: true,
 			About: &mac.AboutInfo{
 				Title:   "DiskLedger",

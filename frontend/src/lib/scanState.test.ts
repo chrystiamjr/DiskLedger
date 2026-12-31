@@ -176,6 +176,24 @@ describe("scan coordinator transitions and rollback", () => {
     expect(d.selectedPath).toBe("/Users/a/app.hprof");
     expect(getVisibleObservations(d, "dumps")).toHaveLength(1);
 
+    // Completing direct dumps scan keeps dumpsScannedOnce true even when hasScanned is false.
+    const dumpsDone = applyScanDoneEvent(
+      { ...d, selectedPath: null },
+      { scanId: "d1", mode: "dumps", count: 1, cancelled: false, elapsedMs: 12 },
+      "dumps"
+    );
+    expect(dumpsDone.next.dumpsScannedOnce).toBe(true);
+    expect(dumpsDone.next.hasScanned).toBe(false);
+    expect(dumpsDone.next.selectedPath).toBe("/Users/a/app.hprof");
+
+    // Cancelling direct dumps scan with 0 items resets dumpsScannedOnce to false.
+    const dumpsEmptyCancel = applyScanDoneEvent(
+      beginScanTransition(createInitialScanState(), { mode: "dumps" }).next,
+      { scanId: "d2", mode: "dumps", count: 0, cancelled: true, elapsedMs: 5 },
+      "dumps"
+    );
+    expect(dumpsEmptyCancel.next.dumpsScannedOnce).toBe(false);
+
     // Overview retry routes to overview list.
     const ovRetry = beginScanTransition(createInitialScanState(), {
       mode: "retry",

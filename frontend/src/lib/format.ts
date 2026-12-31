@@ -331,3 +331,22 @@ export function isMeaningfullySparse(
     formatBinaryBytes(obs.logicalBytes, locale) !== formatBinaryBytes(obs.allocatedBytes, locale)
   );
 }
+
+export function parseInlineCode(text: string): Array<{ text: string; code: boolean }> {
+  if (!text) return [];
+  const parts: Array<{ text: string; code: boolean }> = [];
+  const re = /`([^`]+)`/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push({ text: text.slice(lastIndex, match.index), code: false });
+    }
+    parts.push({ text: match[1], code: true });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ text: text.slice(lastIndex), code: false });
+  }
+  return parts;
+}

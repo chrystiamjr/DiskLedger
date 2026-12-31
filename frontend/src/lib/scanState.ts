@@ -300,6 +300,7 @@ export function applyScanDoneEvent(
   const finishedMode = state.activeScanMode || ev?.mode || null;
   const wasUserCancelled = state.userCancelled;
   let hasScanned = state.hasScanned;
+  let dumpsScannedOnce = state.dumpsScannedOnce;
   let selectedPath = state.selectedPath;
 
   if (finishedMode === "full") {
@@ -315,6 +316,15 @@ export function applyScanDoneEvent(
         selectedPath = state.dumpsObservations[0]?.path ?? null;
       }
     }
+  } else if (finishedMode === "dumps") {
+    if (state.dumpsObservations.length === 0 && ev?.cancelled) {
+      dumpsScannedOnce = false;
+    } else {
+      dumpsScannedOnce = true;
+      if (activeTab === "dumps" && !selectedPath) {
+        selectedPath = state.dumpsObservations[0]?.path ?? null;
+      }
+    }
   }
 
   return {
@@ -324,6 +334,7 @@ export function applyScanDoneEvent(
     next: {
       ...state,
       hasScanned,
+      dumpsScannedOnce,
       selectedPath,
       inFlightScans: 0,
       userCancelled: false,
