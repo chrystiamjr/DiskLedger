@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { shortenHomePath } from "../lib/format";
+  import { shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { LanguagePreference, Locale, Settings } from "../lib/types";
 
@@ -148,6 +148,30 @@
             <div class="item-desc">{t("settings.presetSimulatorsDesc")}</div>
           </div>
           <input type="checkbox" bind:checked={draft.presets.simulators} />
+        </label>
+
+        <label class="row-item">
+          <div>
+            <div class="item-label">{t("settings.presetAiModels")}</div>
+            <div class="item-desc">{t("settings.presetAiModelsDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.aiModels} />
+        </label>
+
+        <label class="row-item">
+          <div>
+            <div class="item-label">{t("settings.presetPackageStores")}</div>
+            <div class="item-desc">{t("settings.presetPackageStoresDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.packageStores} />
+        </label>
+
+        <label class="row-item">
+          <div>
+            <div class="item-label">{t("settings.presetAgentWorktrees")}</div>
+            <div class="item-desc">{t("settings.presetAgentWorktreesDesc")}</div>
+          </div>
+          <input type="checkbox" bind:checked={draft.presets.agentWorktrees} />
         </label>
 
         <label class="row-item">

@@ -28,24 +28,27 @@ flowchart LR
 ### Go Backend
 
 - `main.go` — Wails v2 desktop entry point embedding `frontend/dist` and binding `bridge.App`.
-- `internal/bridge` — Wails-bound RPC layer (`StartFullScan`, `StartOverview`, `InspectRoot`, `RetryArea`, `ScanDumps`, `CancelScan`, `GetSettings`, `SaveSettings`, `ResetSettings`, `SelectDirectory`, `ListQuarantine`, `StageToQuarantine`, `RestoreFromQuarantine`, `PurgeQuarantine`, `GetVolumeInfo`, `RevealInFinder`) and event streaming.
-- `internal/scanner` — Bounded-worker concurrent filesystem scanner using a portable `fsWalker` abstraction (`getattrlistbulk(2)`/`getattrlist(2)` on macOS with automatic `os.ReadDir`/`os.Lstat` cross-platform fallback), measuring allocated blocks (`ATTR_FILE_ALLOCSIZE` / `st_blocks * 512`), APFS exclusive/private size (`ATTR_CMNEXT_PRIVATESIZE`), and logical size (`ATTR_FILE_DATALENGTH` / `st_size`), deduplicating hard links by `(dev, ino)`, separating macOS TCC `permission_denied` from `timeout`, and discovering `.hprof` dumps while excluding quarantine state directories.
-- `internal/policy` — Fail-closed path classification (`Evaluate`) and stage-time deep guard (`EvaluateForStage`) checking symlinks, protected system/home roots, nested `.git`, Docker/VM disks, simulators, and backups.
+- `internal/bridge` — Thin Wails-bound RPC adapter (`StartFullScan`, `InspectRoot`, `RetryArea`, `ScanDumps`, `CancelScan`, `GetSettings`, `SaveSettings`, `ResetSettings`, `SelectDirectory`, `ListQuarantine`, `StageToQuarantine`, `RestoreFromQuarantine`, `PurgeQuarantine`, `ListScanHistory`, `CompareScans`, `ExportDiagnosticReport`, `ListLocalSnapshots`, `GetVolumeInfo`, `RevealInFinder`) and event streaming.
+- `internal/scanner` — Deep concurrent filesystem scanner (`FullScan`, `Overview`, `InspectRoot`, `ScanDumps`) with portable `fsWalker` (`getattrlistbulk(2)`/`getattrlist(2)` on macOS + `os.ReadDir`/`os.Lstat` fallback), depth-0/depth-1 budget slicing, single-pass `classify` + `policy` evaluation, allocated/APFS private/logical byte accounting, hardlink dedup, `~/OrbStack` 0-byte mount short-circuit, TCC `permission_denied` vs `timeout` separation, and `.hprof` dump discovery.
+- `internal/policy` — Single backend safety authority (`Evaluate`, `EvaluateClassified`, `EvaluateForStageWithEnvConfig`) emitting eligibility, action mode, `CriticalProtected`, `IsVirtualDisk`, and `NoticeKey`/`NoticeSeverity` metadata across symlinks, protected roots, `.git`, container VM disks, Xcode, AI/LLM caches, modern package stores, coding-agent worktrees, and backups.
+- `internal/safepath` — Shared fail-closed path safety primitives (parent traversal, strict descendant/overlap checks, symlink-ancestor inspection with macOS root-symlink allowance, home expansion, and atomic temp-file writes).
 - `internal/quarantine` — Same-volume atomic `os.Rename` staging into `~/.local/state/diskledger/quarantine/<batch-id>/`, append-only JSONL manifest folding (`manifest.jsonl`), non-overwriting restore (`ErrDestinationExists`), containment-checked purge, legacy `~/.local/state/heap-sweeper` protection, and daily audit logs (`cleanup-YYYY-MM-DD.log`).
-- `internal/classify` — Storage category classification, review priority ordering, read-only inspection hints, and JVM `.hprof` originating app detection.
+- `internal/classify` — Storage category classification, review priority ordering, read-only/copy-only inspection and cleanup hints (including Docker Desktop, OrbStack, Colima/Lima, Xcode CoreSimulator/`DerivedData`, local AI/LLM model ecosystems with env/`launchctl` override resolution, modern package stores + bounded Rust `target/` discovery, and coding-agent git worktrees with read-only `git status --porcelain` cleanliness verification), and JVM `.hprof` originating app detection.
 - `internal/config` — Atomic `settings.json` persistence (`~/.config/diskledger/settings.json`), bounds/path validation, and read-only seeding from legacy `~/.config/heap-sweeper/config.conf`.
+- `internal/report` — Redacted `schemaVersion: "1"` JSON/Markdown diagnostic report export, bounded local scan history (`~/.local/state/diskledger/history/`, max 20 snapshots, symlink-safe atomic writes), and deterministic before-vs-after diff computation.
 
 ### Frontend (`frontend/`)
 
-- `src/App.svelte` — Root state coordinator subscribing to Wails events (`scan:*`, `quarantine:updated`), managing tabs (`Visão Geral`, `Dumps .hprof`, `Quarentena`, `Configurações`), drill-down stack, and light/dark system theme.
+- `src/App.svelte` — Root state coordinator subscribing to Wails events (`scan:*`, `quarantine:updated`, `history:updated`), managing tabs (`Visão Geral`, `Dumps .hprof`, `Quarentena`, `Histórico`, `Configurações`), drill-down stack, and light/dark system theme.
 - `src/components/ScanHub.svelte` — Clean launch screen with uniform idle ring and SVG circular progress indicator (`%`, phase, live path, stop preserving partials).
 - `src/components/AreaList.svelte` — Proportional usage list with compact leaf breadcrumbs, `? Cores` legend popover, critical red bars/tags, non-overlapping multi-select, and attention/retry rows.
 - `src/components/Inspector.svelte` — Detail pane showing allocated vs. logical size, sparse-file and APFS notes, critical "do not delete" warnings, read-only guided commands, and quarantine actions.
 - `src/components/QuarantineView.svelte` — Reversible quarantine inventory with restore and explicit two-step purge confirmation.
+- `src/components/HistoryView.svelte` — Local Before-vs-After scan comparison tab showing reclaimed volume space, measured area deltas, and per-path growth/shrink filters.
 - `src/components/SettingsView.svelte` — Persistent preferences editor wired to `GetSettings`, `SaveSettings`, `ResetSettings`, and native macOS `SelectDirectory`.
-- `src/lib/` — Pure, unit-tested formatting, path-overlap, risk-warning, and scan-state helpers (`94%+` coverage).
+- `src/lib/` — Pure, unit-tested modules (`format.ts`, `paths.ts`, `notices.ts`, `areaList.ts`, `bridge.ts`, `scanState.ts`, `historyDiff.ts`, `i18n/`) with `99%+` coverage.
 
 ### Validation & Acceptance Tooling
 
 - `cmd/e2e-driver` — Isolated Go E2E driver exercising real `bridge`/`scanner`/`policy`/`quarantine` workflows inside temporary directories.
-- `scripts/` — Contract-driven validation runner (`verify-validation.mjs`), comparable coverage baseline builder (`prepare-validation-baseline.mjs`), immutable human-review verifier (`human-review-*.mjs`), and E2E contract validator (`scripts/e2e/`).
+- `scripts/` — Contract-driven validation runner (`verify-validation.mjs`), comparable coverage baseline builder (`prepare-validation-baseline.mjs`), immutable human-review verifier (`human-review-*.mjs`), and modular browser E2E harness (`scripts/e2e/` + `scripts/e2e/browser/`).

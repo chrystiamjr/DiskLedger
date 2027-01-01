@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/envolvosystems/heap-sweeper/internal/config"
 	"github.com/envolvosystems/heap-sweeper/internal/quarantine"
 	"github.com/envolvosystems/heap-sweeper/internal/report"
 	"github.com/envolvosystems/heap-sweeper/internal/scanner"
@@ -117,10 +118,11 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 
 	em := newFakeEmitter()
 	app := NewAppWithOptions(Options{
-		HomeDir:    homeDir,
-		StateDir:   stateDir,
-		ConfigPath: filepath.Join(tmp, "config.conf"),
-		Emitter:    em,
+		HomeDir:      homeDir,
+		StateDir:     stateDir,
+		ConfigPath:   filepath.Join(tmp, "config.conf"),
+		SettingsPath: filepath.Join(tmp, "settings.json"),
+		Emitter:      em,
 		DefaultRootsFn: func(string) []string {
 			return []string{rootA, rootB}
 		},
@@ -128,13 +130,20 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 	app.Startup(context.Background())
 	defer app.Shutdown(context.Background())
 
-	if err := app.StartOverview(10); err != nil {
-		t.Fatalf("StartOverview failed: %v", err)
+	s := config.DefaultSettings(homeDir)
+	s.Presets.HprofDumps = false
+	s.OverviewDepth = 0
+	if _, err := app.SaveSettings(s); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	if err := app.StartFullScan(); err != nil {
+		t.Fatalf("StartFullScan failed: %v", err)
 	}
 
 	done := em.waitForDone(t, 5*time.Second)
-	if done.Mode != "overview" {
-		t.Fatalf("expected done mode overview, got %q", done.Mode)
+	if done.Mode != "full" {
+		t.Fatalf("expected done mode full, got %q", done.Mode)
 	}
 	if done.Cancelled {
 		t.Fatalf("expected non-cancelled overview, got cancelled=true")
@@ -186,10 +195,11 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 	cancelEm := newFakeEmitter()
 	var cancelOnce sync.Once
 	cancelApp := NewAppWithOptions(Options{
-		HomeDir:    homeDir,
-		StateDir:   stateDir,
-		ConfigPath: filepath.Join(tmp, "config.conf"),
-		Emitter:    cancelEm,
+		HomeDir:      homeDir,
+		StateDir:     stateDir,
+		ConfigPath:   filepath.Join(tmp, "config.conf"),
+		SettingsPath: filepath.Join(tmp, "cancel-settings.json"),
+		Emitter:      cancelEm,
 		DefaultRootsFn: func(string) []string {
 			return manyRoots
 		},
@@ -204,8 +214,15 @@ func TestBridgeStartOverviewEmitsEventsAndCancelStopsActiveScan(t *testing.T) {
 	cancelApp.Startup(context.Background())
 	defer cancelApp.Shutdown(context.Background())
 
-	if err := cancelApp.StartOverview(30); err != nil {
-		t.Fatalf("StartOverview for cancel test failed: %v", err)
+	cancelSettings := config.DefaultSettings(homeDir)
+	cancelSettings.Presets.HprofDumps = false
+	cancelSettings.OverviewDepth = 0
+	if _, err := cancelApp.SaveSettings(cancelSettings); err != nil {
+		t.Fatalf("SaveSettings for cancel test failed: %v", err)
+	}
+
+	if err := cancelApp.StartFullScan(); err != nil {
+		t.Fatalf("StartFullScan for cancel test failed: %v", err)
 	}
 
 	cancelDone := cancelEm.waitForDone(t, 5*time.Second)
@@ -245,14 +262,34 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 
 	em := newFakeEmitter()
 	firstObs := make(chan struct{}, 1)
+	var holdFirstObs sync.Once
 	var replaced atomic.Bool
 	var leakedAfterReplace atomic.Int32
+	var app *App
 	em.onEmit = func(event string, data any) {
 		if event == EventScanObservation {
-			select {
-			case firstObs <- struct{}{}:
-			default:
-			}
+			holdFirstObs.Do(func() {
+				// Capture the active scan's suppression flag and hold the first emission
+				// until InspectRoot enters cancelAndWait(true), preventing fast runners
+				// from finishing all 80 overview roots before replacement starts.
+				app.mu.Lock()
+				suppressed := app.activeSuppressed
+				app.mu.Unlock()
+
+				select {
+				case firstObs <- struct{}{}:
+				default:
+				}
+
+				if suppressed != nil {
+					deadline := time.Now().Add(2 * time.Second)
+					for !suppressed.Load() && time.Now().Before(deadline) {
+						time.Sleep(time.Millisecond)
+					}
+					// Allow the immediately following cancel() in cancelAndWait to run.
+					time.Sleep(2 * time.Millisecond)
+				}
+			})
 			if replaced.Load() {
 				obs := data.(scanner.Observation)
 				if !strings.HasPrefix(obs.Path, inspectDir) {
@@ -267,11 +304,12 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 		}
 	}
 
-	app := NewAppWithOptions(Options{
-		HomeDir:    homeDir,
-		StateDir:   stateDir,
-		ConfigPath: filepath.Join(tmp, "config.conf"),
-		Emitter:    em,
+	app = NewAppWithOptions(Options{
+		HomeDir:      homeDir,
+		StateDir:     stateDir,
+		ConfigPath:   filepath.Join(tmp, "config.conf"),
+		SettingsPath: filepath.Join(tmp, "replace-settings.json"),
+		Emitter:      em,
 		DefaultRootsFn: func(string) []string {
 			return manyRoots
 		},
@@ -279,13 +317,20 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 	app.Startup(context.Background())
 	defer app.Shutdown(context.Background())
 
-	if err := app.StartOverview(30); err != nil {
-		t.Fatalf("StartOverview failed: %v", err)
+	replaceSettings := config.DefaultSettings(homeDir)
+	replaceSettings.Presets.HprofDumps = false
+	replaceSettings.OverviewDepth = 0
+	if _, err := app.SaveSettings(replaceSettings); err != nil {
+		t.Fatalf("SaveSettings failed: %v", err)
+	}
+
+	if err := app.StartFullScan(); err != nil {
+		t.Fatalf("StartFullScan failed: %v", err)
 	}
 	select {
 	case <-firstObs:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for overview scan to start emitting")
+		t.Fatalf("timed out waiting for full scan to start emitting")
 	}
 
 	replaced.Store(true)
@@ -293,11 +338,11 @@ func TestBridgeNewScanCancelsPriorActiveScan(t *testing.T) {
 		t.Fatalf("InspectRoot failed: %v", err)
 	}
 
-	// Prior overview must finish cancelled before InspectRoot completes.
+	// Prior full scan must finish cancelled before InspectRoot completes.
 	first := em.waitForDone(t, 5*time.Second)
 	second := em.waitForDone(t, 5*time.Second)
-	if first.Mode != "overview" || !first.Cancelled {
-		t.Fatalf("expected first scan:done to be cancelled overview, got %+v", first)
+	if first.Mode != "full" || !first.Cancelled {
+		t.Fatalf("expected first scan:done to be cancelled full, got %+v", first)
 	}
 	if second.Mode != "inspect" || second.Cancelled || second.Root != inspectDir {
 		t.Fatalf("expected second scan:done to be completed inspect for %s, got %+v", inspectDir, second)

@@ -1,18 +1,22 @@
 <script lang="ts">
   import {
-    breadcrumbLabel,
+    computeBarWidth,
+    computeMaxAllocatedBytes,
+    formatAttentionSubtext,
+    formatRowSubtext,
+    summarizeCheckedObservations
+  } from "../lib/areaList";
+  import {
+    filterByMinAgeDays,
     filterByMinDisplayMiB,
-    formatAgeDays,
     formatBinaryBytes,
     formatElapsed,
-    formatObservationHint,
     formatStatusShort,
     hasSharedApfsBlocks,
-    isCriticalProtected,
-    pruneOverlappingPaths,
-    shortenHomePath,
     splitObservations
   } from "../lib/format";
+  import { isCriticalProtected } from "../lib/notices";
+  import { breadcrumbLabel, shortenHomePath } from "../lib/paths";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation, ProgressEvent, ReportFormat } from "../lib/types";
 
@@ -84,6 +88,7 @@
     translate(locale, key, params);
 
   let showAllBelowMin = $state(false);
+  let minAgeDays = $state(0);
   let showLegend = $state(false);
   let legendAnchorEl = $state<HTMLDivElement | null>(null);
   let showExportMenu = $state(false);
@@ -132,45 +137,23 @@
     }
   }
   let grouped = $derived(splitObservations(observations));
-  let filteredMeasured = $derived(
+  let filteredBySize = $derived(
     showAllBelowMin
       ? { visible: grouped.measured, hiddenCount: 0 }
       : filterByMinDisplayMiB(grouped.measured, minDisplayMiB)
   );
-  let measured = $derived(filteredMeasured.visible);
-  let hiddenSmallCount = $derived(filteredMeasured.hiddenCount);
+  let filteredByAge = $derived(filterByMinAgeDays(filteredBySize.visible, minAgeDays));
+  let measured = $derived(filteredByAge.visible);
+  let hiddenSmallCount = $derived(filteredBySize.hiddenCount);
+  let hiddenRecentCount = $derived(filteredByAge.hiddenCount);
   let attention = $derived(grouped.attention);
 
-  let maxBytes = $derived.by(() => {
-    let max = 1;
-    for (const item of measured) {
-      if (item.allocatedBytes != null && item.allocatedBytes > max) {
-        max = item.allocatedBytes;
-      }
-    }
-    return max;
-  });
+  let maxBytes = $derived(computeMaxAllocatedBytes(measured));
 
-  let checkedSummary = $derived.by(() => {
-    const eligibleChecked = measured.filter((item) => item.eligible && checkedPaths.has(item.path));
-    const nonOverlappingList = pruneOverlappingPaths(eligibleChecked.map((item) => item.path));
-    const nonOverlapping = new Set(nonOverlappingList);
-    let count = 0;
-    let bytes = 0;
-    for (const item of eligibleChecked) {
-      if (nonOverlapping.has(item.path)) {
-        count++;
-        bytes += item.allocatedBytes ?? 0;
-      }
-    }
-    return { count, bytes, paths: nonOverlappingList };
-  });
+  let checkedSummary = $derived(summarizeCheckedObservations(measured, checkedPaths));
 
   function barWidth(obs: Observation): number {
-    if (obs.allocatedBytes == null || obs.allocatedBytes <= 0) {
-      return 0;
-    }
-    return Math.max(4, Math.min(100, Math.round((obs.allocatedBytes / maxBytes) * 100)));
+    return computeBarWidth(obs, maxBytes);
   }
 
   function displayLabel(obs: Observation): string {
@@ -178,38 +161,11 @@
   }
 
   function rowSubtext(obs: Observation): string {
-    const parts: string[] = [];
-    if (obs.app && obs.app !== "—") {
-      parts.push(obs.app);
-    }
-    if (mode === "dumps" || obs.category === "possible_dump") {
-      const age = formatAgeDays(obs.modTimeUnix, Date.now(), locale);
-      if (age) parts.push(age);
-    }
-    if (obs.status === "partial") {
-      parts.push(t("list.subPartial"));
-    } else if (obs.status === "duplicate_hardlink") {
-      parts.push(t("list.subHardlink"));
-    } else if (obs.status === "skipped_symlink") {
-      parts.push(t("list.subSymlink"));
-    } else if (obs.status === "skipped_mount") {
-      parts.push(t("list.subMount"));
-    }
-    const localizedHint = formatObservationHint(obs, locale);
-    if (localizedHint) {
-      parts.push(localizedHint);
-    }
-    return parts.join(" · ");
+    return formatRowSubtext(obs, { mode, minAgeDays, locale });
   }
 
   function attentionSubtext(obs: Observation): string {
-    if (obs.status === "permission_denied") {
-      return t("list.attentionPermission");
-    }
-    if (obs.status === "timeout") {
-      return t("list.attentionTimeout");
-    }
-    return obs.detail || formatObservationHint(obs, locale) || t("list.attentionFallback");
+    return formatAttentionSubtext(obs, locale);
   }
 
   function handleRowKeydown(event: KeyboardEvent, obs: Observation) {
@@ -320,6 +276,23 @@
           </button>
         {/if}
       </span>
+
+      {#if mode === "overview"}
+        <label class="age-filter">
+          <span class="sr-only">{t("list.ageFilterAria")}</span>
+          <select
+            class="age-select"
+            aria-label={t("list.ageFilterAria")}
+            value={minAgeDays}
+            onchange={(e) => (minAgeDays = Number.parseInt(e.currentTarget.value, 10) || 0)}
+          >
+            <option value={0}>{t("list.ageAll")}</option>
+            <option value={7}>{t("list.ageDays", { days: 7 })}</option>
+            <option value={30}>{t("list.ageDays", { days: 30 })}</option>
+            <option value={90}>{t("list.ageDays", { days: 90 })}</option>
+          </select>
+        </label>
+      {/if}
 
       {#if mode === "overview"}
         <button
@@ -443,6 +416,21 @@
           <p class="empty-title">{t("list.emptyDefaultTitle")}</p>
           <p class="empty-sub">{t("list.emptyDefaultSub")}</p>
         {/if}
+      </div>
+    {:else if measured.length === 0 && attention.length === 0 && hiddenRecentCount > 0}
+      <div class="empty-state">
+        <p class="empty-title">
+          {t("list.allNewerThanAgeTitle", { count: hiddenRecentCount, days: minAgeDays })}
+        </p>
+        <p class="empty-sub">{t("list.allNewerThanAgeSub")}</p>
+        <button
+          type="button"
+          class="btn"
+          style="margin-top: 8px"
+          onclick={() => (minAgeDays = 0)}
+        >
+          {t("list.clearAgeFilter")}
+        </button>
       </div>
     {:else if measured.length === 0 && attention.length === 0 && hiddenSmallCount > 0}
       <div class="empty-state">
@@ -694,6 +682,40 @@
 
   .meta-text {
     white-space: nowrap;
+  }
+
+  .age-filter {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .age-select {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .age-select:hover {
+    color: var(--text-primary);
+    background: var(--row-hover);
   }
 
   .snapshot-pill {

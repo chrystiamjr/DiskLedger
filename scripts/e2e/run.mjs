@@ -16,11 +16,26 @@ import { acceptanceStatus, readContract } from "./contract.mjs";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".json": "application/json; charset=utf-8"
 };
+
+const BROWSER_DIR = resolve(fileURLToPath(new URL("./browser", import.meta.url)));
+
+const VERIFY_SCENARIOS = [
+  { mode: "ai-verify", scenario: "bad-path", label: "AI/LLM radar", resultKey: "aiRadar" },
+  { mode: "runtime-verify", scenario: "bad-path", label: "Container/Xcode guided", resultKey: "runtimeGuided" },
+  { mode: "pkg-verify", scenario: "bad-path", label: "Package stores/worktrees", resultKey: "pkgWorktree" },
+  { mode: "history-verify", scenario: "happy-path", label: "History diff", resultKey: "historyDiff" }
+];
+
+const EXTRA_SCREENSHOTS = [
+  { mode: "ai-hf", scenario: "bad-path", file: "ui-ai-hf.png" },
+  { mode: "ai-ollama", scenario: "bad-path", file: "ui-ai-ollama.png" }
+];
 
 function findChromeBinary() {
   const candidates = [
@@ -37,100 +52,31 @@ function findChromeBinary() {
 }
 
 function buildShimScript(fixture, mode) {
-  const safeFixture = JSON.stringify(fixture).replace(/</g, "\\u003c");
-  return `<script>
-(function () {
-  const fixture = ${safeFixture};
-  const listeners = new Map();
-  function emit(name, payload) {
-    const fns = listeners.get(name) || [];
-    for (const fn of fns) fn(payload);
-  }
-  window.runtime = {
-    EventsOnMultiple(name, cb) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(cb);
-      return () => listeners.get(name)?.delete(cb);
-    },
-    EventsOn(name, cb) {
-      return window.runtime.EventsOnMultiple(name, cb);
-    },
-    EventsOff(name) {
-      listeners.delete(name);
-    },
-    ClipboardSetText: async () => true
-  };
-  const settings = {
-    language: "auto",
-    presets: { docker: true, simulators: true, applications: true, buildCaches: true, userCaches: true, personalFolders: true, hprofDumps: true },
-    customRoots: [],
-    dumpScanFolders: [fixture.homeDir || "/Users/test"],
-    excludedPatterns: ["node_modules", ".git"],
-    budgetSeconds: 30,
-    areaTimeoutSeconds: 15,
-    overviewDepth: 0,
-    maxChildren: 200,
-    minDisplayMiB: 0,
-    largeFileMiB: 100,
-    includeLargeFilesByDefault: false,
-    dumpMinSizeMB: 0,
-    dumpMinAgeDays: 0,
-    appDetection: true
-  };
-  window.go = {
-    bridge: {
-      App: {
-        GetVolumeInfo: async () => ({ path: fixture.homeDir || "/Users/test", totalBytes: 500 * 1024 ** 3, usedBytes: 420 * 1024 ** 3, availableBytes: 80 * 1024 ** 3 }),
-        GetSettings: async () => settings,
-        SaveSettings: async (s) => s,
-        ResetSettings: async () => settings,
-        ListQuarantine: async () => fixture.quarantine || [],
-        ListLocalSnapshots: async () => fixture.snapshots || { available: true, snapshots: [], guidedThinCommand: "tmutil thinlocalsnapshots / 10000000000 1", checkedAtUnix: Math.floor(Date.now() / 1000) },
-        StartFullScan: async () => {
-          setTimeout(() => {
-            for (const obs of fixture.observations || []) emit("scan:observation", obs);
-            emit("scan:progress", { completed: 1, total: 1, currentPath: "", elapsedMs: 120, phase: "done", percent: 100 });
-            emit("scan:done", { scanId: "e2e-1", mode: "full", count: (fixture.observations || []).length, cancelled: false, elapsedMs: 120 });
-          }, 50);
-        },
-        InspectRoot: async () => {},
-        RetryArea: async () => {},
-        ScanDumps: async () => {},
-        CancelScan: async () => {},
-        SelectDirectory: async () => "",
-        StageToQuarantine: async () => [],
-        RestoreFromQuarantine: async () => ({}),
-        PurgeQuarantine: async () => [],
-        RevealInFinder: async () => {},
-        ExportDiagnosticReport: async (req) => ({ saved: true, cancelled: false, path: "/Users/test/Desktop/diskledger-report.md", displayPath: "~/Desktop/diskledger-report.md", format: req?.format || "markdown", bytesWritten: 512 })
-      }
-    }
-  };
-  window.addEventListener("load", () => {
-    document.documentElement.setAttribute("data-theme", "dark");
-    setTimeout(() => {
-      const startBtn = document.querySelector(".ring-center-btn");
-      if (startBtn) startBtn.click();
-      setTimeout(() => {
-        if (${JSON.stringify(mode)} === "critical") {
-          const rows = Array.from(document.querySelectorAll(".row"));
-          const dockerRow = rows.find((r) => (r.textContent || "").includes("Docker"));
-          if (dockerRow) dockerRow.click();
-        } else {
-          const legendBtn = document.querySelector(".legend-btn");
-          if (legendBtn) legendBtn.click();
-        }
-      }, 350);
-    }, 150);
-  });
-})();
-</script>`;
+  const payload = JSON.stringify({ fixture, mode }).replace(/</g, "\\u003c");
+  return `<script>window.__E2E_CONFIG__ = ${payload};</script><script type="module" src="/__e2e/boot.mjs"></script>`;
 }
 
 function startFixtureServer(distDir, scenarioFixtures) {
   return new Promise((resolveServer) => {
+    let latestVerifyResult = null;
     const server = http.createServer((req, res) => {
       const url = new URL(req.url || "/", "http://127.0.0.1");
+      if (req.method === "POST" && url.pathname === "/__e2e_result") {
+        let body = "";
+        req.on("data", (chunk) => {
+          body += chunk.toString();
+        });
+        req.on("end", () => {
+          try {
+            latestVerifyResult = JSON.parse(body);
+          } catch (err) {
+            latestVerifyResult = { ok: false, errors: [String(err)] };
+          }
+          res.writeHead(200, { "Content-Type": MIME[".json"] });
+          res.end('{"received":true}');
+        });
+        return;
+      }
       if (url.pathname === "/" || url.pathname === "/index.html") {
         const scenario = url.searchParams.get("scenario") || "happy-path";
         const mode = url.searchParams.get("mode") || "overview";
@@ -141,6 +87,18 @@ function startFixtureServer(distDir, scenarioFixtures) {
         );
         res.writeHead(200, { "Content-Type": MIME[".html"] });
         res.end(html);
+        return;
+      }
+      if (url.pathname.startsWith("/__e2e/")) {
+        const rel = url.pathname.slice("/__e2e/".length);
+        const modPath = resolve(BROWSER_DIR, rel);
+        if (!modPath.startsWith(BROWSER_DIR + "/") || !existsSync(modPath)) {
+          res.writeHead(404);
+          res.end("not found");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": MIME[extname(modPath)] || "application/javascript" });
+        res.end(readFileSync(modPath));
         return;
       }
       const filePath = join(distDir, url.pathname.replace(/^\/+/, ""));
@@ -154,7 +112,14 @@ function startFixtureServer(distDir, scenarioFixtures) {
     });
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
-      resolveServer({ server, port: addr.port });
+      resolveServer({
+        server,
+        port: addr.port,
+        resetVerifyResult: () => {
+          latestVerifyResult = null;
+        },
+        getVerifyResult: () => latestVerifyResult
+      });
     });
   });
 }
@@ -303,9 +268,12 @@ async function main() {
     scenarioFixtures[s.id] = JSON.parse(readFileSync(obsPath, "utf8"));
   }
 
-  const { server, port } = await startFixtureServer(distDir, scenarioFixtures);
+  const { server, port, resetVerifyResult, getVerifyResult } = await startFixtureServer(distDir, scenarioFixtures);
   const tmpProfile = join(outDir, ".chrome-profile");
+  const aiEvidenceDir = join(outDir, "ai-radar-evidence");
   mkdirSync(tmpProfile, { recursive: true });
+  mkdirSync(aiEvidenceDir, { recursive: true });
+  const verifyResults = {};
   try {
     for (const s of resolved.contract.scenarios) {
       const scenDir = join(evidenceDir, "scenarios", s.id);
@@ -320,6 +288,34 @@ async function main() {
         `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(s.id)}&mode=critical`,
         join(scenDir, "ui-critical.png"),
         join(tmpProfile, `${s.id}-critical`)
+      );
+    }
+
+    for (const v of VERIFY_SCENARIOS) {
+      resetVerifyResult();
+      await captureScreenshot(
+        chromeBin,
+        `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(v.scenario)}&mode=${encodeURIComponent(v.mode)}`,
+        join(aiEvidenceDir, `ui-${v.mode}-final.png`),
+        join(tmpProfile, v.mode)
+      );
+      const res = getVerifyResult();
+      verifyResults[v.resultKey] = res;
+      writeFileSync(
+        join(aiEvidenceDir, `${v.mode}-result.json`),
+        JSON.stringify(res, null, 2) + "\n"
+      );
+      if (!res?.ok) {
+        throw new Error(`${v.label} UI verification failed: ${JSON.stringify(res)}`);
+      }
+    }
+
+    for (const shot of EXTRA_SCREENSHOTS) {
+      await captureScreenshot(
+        chromeBin,
+        `http://127.0.0.1:${port}/?scenario=${encodeURIComponent(shot.scenario)}&mode=${encodeURIComponent(shot.mode)}`,
+        join(aiEvidenceDir, shot.file),
+        join(tmpProfile, shot.mode)
       );
     }
   } finally {
@@ -354,7 +350,24 @@ async function main() {
 
   const files = walkRelativeFiles(evidenceDir);
   const verdict = acceptanceStatus(report, headSha, ciRun, files, resolved);
-  console.log(JSON.stringify({ evidenceDir, verdict, filesCount: files.length }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        evidenceDir,
+        verdict,
+        filesCount: files.length,
+        aiRadarUiChecks: verifyResults.aiRadar?.checks ?? null,
+        aiRadarCopiedCommands: verifyResults.aiRadar?.copiedCommands ?? [],
+        runtimeGuidedUiChecks: verifyResults.runtimeGuided?.checks ?? null,
+        runtimeGuidedCopiedCommands: verifyResults.runtimeGuided?.copiedCommands ?? [],
+        pkgWorktreeUiChecks: verifyResults.pkgWorktree?.checks ?? null,
+        pkgWorktreeCopiedCommands: verifyResults.pkgWorktree?.copiedCommands ?? [],
+        historyDiffUiChecks: verifyResults.historyDiff?.checks ?? null
+      },
+      null,
+      2
+    )
+  );
   if (verdict !== "passed" && !(dirty && opts.allowDirty)) {
     throw new Error(`Acceptance contract verdict is "${verdict}", expected "passed".`);
   }

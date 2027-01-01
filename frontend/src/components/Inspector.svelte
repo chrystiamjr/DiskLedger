@@ -7,11 +7,17 @@
     formatObservationHint,
     formatRiskLabel,
     formatStatusShort,
-    getCriticalWarning,
     hasSharedApfsBlocks,
     isAttentionStatus,
+    isMeaningfullySparse,
     sharedApfsBytes
   } from "../lib/format";
+  import {
+    getGuidedCommands,
+    isCriticalProtected,
+    isVirtualDiskItem,
+    resolveObservationNotice
+  } from "../lib/notices";
   import { translate, type MessageKey } from "../lib/i18n";
   import type { Locale, Observation } from "../lib/types";
 
@@ -42,12 +48,7 @@
   const t = (key: MessageKey, params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
-  let isSparse = $derived(
-    observation != null &&
-      observation.logicalBytes != null &&
-      observation.allocatedBytes != null &&
-      observation.logicalBytes > observation.allocatedBytes
-  );
+  let isSparse = $derived(observation != null && isMeaningfullySparse(observation, locale));
 
   let sharedBlocks = $derived(observation != null && hasSharedApfsBlocks(observation));
   let sharedBytes = $derived(observation != null ? sharedApfsBytes(observation) : 0);
@@ -58,7 +59,10 @@
       : ""
   );
 
-  let criticalWarning = $derived(observation ? getCriticalWarning(observation, locale) : null);
+  let critical = $derived(observation != null && isCriticalProtected(observation));
+  let notice = $derived(observation ? resolveObservationNotice(observation, locale) : null);
+  let isVmDisk = $derived(observation != null && isVirtualDiskItem(observation));
+  let guidedCommands = $derived(observation ? getGuidedCommands(observation) : []);
 </script>
 
 <aside class="inspector" aria-label={t("insp.aria")}>
@@ -74,7 +78,7 @@
     <div class="insp-header">
       <h2 class="insp-title">{formatCategoryLabel(obs.category, locale)}</h2>
       <div class="insp-badges">
-        {#if criticalWarning}
+        {#if critical}
           <span class="tag danger">{t("list.tagDoNotDelete")}</span>
         {/if}
         {#if obs.app && obs.app !== "—"}
@@ -87,7 +91,9 @@
 
     <div class="kv-grid">
       <div class="kv">
-        <div class="kv-label">{t("insp.allocatedLabel")}</div>
+        <div class="kv-label">
+          {isVmDisk ? t("insp.allocatedBlocksLabel") : t("insp.allocatedLabel")}
+        </div>
         <div class="kv-val mono" class:warn-val={needsAttention}>
           {needsAttention
             ? formatStatusShort(obs.status, locale)
@@ -107,7 +113,9 @@
       </div>
 
       <div class="kv kv-wide">
-        <div class="kv-label">{t("insp.logicalLabel")}</div>
+        <div class="kv-label">
+          {isVmDisk ? t("insp.logicalLimitLabel") : t("insp.logicalLabel")}
+        </div>
         <div class="kv-val mono">
           {obs.logicalBytes != null ? formatBinaryBytes(obs.logicalBytes, locale) : "—"}
         </div>
@@ -115,7 +123,7 @@
 
       <div class="kv">
         <div class="kv-label">{t("insp.riskLabel")}</div>
-        <div class="kv-val" class:danger-val={criticalWarning != null}>
+        <div class="kv-val" class:danger-val={critical}>
           {formatRiskLabel(obs.risk, locale)}
         </div>
       </div>
@@ -140,13 +148,17 @@
       </div>
     {/if}
 
-    {#if criticalWarning}
-      <div class="callout danger">
-        <div><strong>{criticalWarning.title}</strong></div>
-        <div class="callout-detail">{criticalWarning.reason}</div>
-        {#if criticalWarning.safeAlternative}
+    {#if notice}
+      <div
+        class="callout"
+        class:danger={notice.severity === "danger"}
+        class:warn={notice.severity === "warn"}
+      >
+        <div><strong>{notice.title}</strong></div>
+        <div class="callout-detail">{notice.reason}</div>
+        {#if notice.safeAlternative}
           <div class="callout-detail">
-            <strong>{t("insp.safeAlternativeLabel")}</strong> {criticalWarning.safeAlternative}
+            <strong>{t("insp.safeAlternativeLabel")}</strong> {notice.safeAlternative}
           </div>
         {/if}
       </div>
@@ -165,10 +177,15 @@
       {/if}
       {#if isSparse}
         <div class="callout-detail">
-          {t("insp.sparseDetail", {
-            logical: formatBinaryBytes(obs.logicalBytes, locale),
-            allocated: formatBinaryBytes(obs.allocatedBytes, locale)
-          })}
+          {isVmDisk
+            ? t("insp.sparseVmDetail", {
+                logical: formatBinaryBytes(obs.logicalBytes, locale),
+                allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+              })
+            : t("insp.sparseDetail", {
+                logical: formatBinaryBytes(obs.logicalBytes, locale),
+                allocated: formatBinaryBytes(obs.allocatedBytes, locale)
+              })}
         </div>
       {/if}
       {#if sharedBlocks}
@@ -183,10 +200,30 @@
       <div class="callout-detail">{t("insp.apfsNote")}</div>
     </div>
 
-    {#if obs.actionMode === "guided" && obs.guidedCommand}
+    {#if obs.actionMode === "guided" && guidedCommands.length > 0}
       <div class="cmd-wrap">
-        <div class="cmd-label">{t("insp.guidedCmdLabel")}</div>
-        <div class="cmd-box">{obs.guidedCommand}</div>
+        <div class="cmd-label">
+          {guidedCommands.length > 1 ? t("insp.guidedCmdsLabel") : t("insp.guidedCmdLabel")}
+        </div>
+        {#if guidedCommands.length === 1}
+          <div class="cmd-box">{guidedCommands[0]}</div>
+        {:else}
+          <div class="cmd-list">
+            {#each guidedCommands as cmd (cmd)}
+              <div class="cmd-row">
+                <div class="cmd-box">{cmd}</div>
+                <button
+                  type="button"
+                  class="btn btn-cmd-copy"
+                  aria-label={t("insp.copyCmdAria", { command: cmd })}
+                  onclick={() => onCopyCommand(cmd)}
+                >
+                  {t("insp.btnCopyCmd")}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -222,11 +259,11 @@
           {t("insp.btnReveal")}
         </button>
       {:else if obs.actionMode === "guided"}
-        {#if obs.guidedCommand}
+        {#if guidedCommands.length === 1}
           <button
             type="button"
             class="btn btn-primary"
-            onclick={() => onCopyCommand(obs.guidedCommand)}
+            onclick={() => onCopyCommand(guidedCommands[0])}
           >
             {t("insp.btnCopyCmd")}
           </button>
@@ -373,6 +410,26 @@
     color: var(--text-primary);
     word-break: break-all;
     user-select: text;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cmd-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .cmd-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btn-cmd-copy {
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 5px 8px;
   }
 
   .insp-actions {

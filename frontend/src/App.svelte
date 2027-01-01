@@ -2,57 +2,67 @@
   import { onMount } from "svelte";
   import {
     CancelScan,
-    ExportDiagnosticReport,
-    GetSettings,
     GetVolumeInfo,
     InspectRoot,
-    ListLocalSnapshots,
     ListQuarantine,
     PurgeQuarantine,
-    ResetSettings,
     RestoreFromQuarantine,
     RetryArea,
     RevealInFinder,
-    SaveSettings,
     ScanDumps,
     SelectDirectory,
     StageToQuarantine,
     StartFullScan
   } from "../wailsjs/go/bridge/App";
-  import { config as wailsConfig, report as wailsReport } from "../wailsjs/go/models";
-  import { ClipboardSetText, EventsOn } from "../wailsjs/runtime/runtime";
   import AreaList from "./components/AreaList.svelte";
+  import HistoryView from "./components/HistoryView.svelte";
   import Inspector from "./components/Inspector.svelte";
   import QuarantineView from "./components/QuarantineView.svelte";
   import ScanHub from "./components/ScanHub.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import SnapshotsDrawer from "./components/SnapshotsDrawer.svelte";
   import Topbar from "./components/Topbar.svelte";
+  import { summarizeStagedQuarantine } from "./lib/areaList";
   import {
-    formatQuarantineError,
+    copyTextToClipboard,
+    exportReport,
+    fetchLocalSnapshots,
+    fetchScanDiff,
+    fetchScanHistory,
+    fetchSettings,
+    persistSettings,
+    restoreDefaultSettings,
+    subscribeBackendEvents
+  } from "./lib/bridge";
+  import { formatQuarantineError } from "./lib/format";
+  import {
     inferHomeDirFromObservation,
     pruneOverlappingPaths,
     shortenHomePath,
-    toggleNonOverlappingPath,
-    upsertAndSortObservations
-  } from "./lib/format";
+    toggleNonOverlappingPath
+  } from "./lib/paths";
   import {
-    createRetryOrigin,
-    resolveRetryObservationTarget,
+    applyObservationEvent,
+    applyScanDoneEvent,
+    applyStagedRemoval,
+    beginScanTransition,
+    createInitialScanState,
+    getVisibleObservations,
+    rollbackScanTransition,
     shouldCancelOnNavigateOverview,
-    type RetryOrigin
+    type ScanCoordinatorState
   } from "./lib/scanState";
+  import { pickDefaultComparison } from "./lib/historyDiff";
   import { resolveLocale, translate, type MessageKey } from "./lib/i18n";
   import type {
     ActiveTab,
+    HistoryEntry,
     LanguagePreference,
     Locale,
     Observation,
-    ProgressEvent,
     QuarantineEntry,
     ReportFormat,
-    ScanDoneEvent,
-    ScanMode,
+    ScanDiff,
     Settings,
     SnapshotReport,
     ThemeMode,
@@ -68,27 +78,9 @@
   let savingSettings = $state(false);
   let settingsError = $state<string | null>(null);
 
-  let hasScanned = $state(false);
-  let overviewObservations = $state<Observation[]>([]);
-  let inspectObservations = $state<Observation[]>([]);
-  let dumpsObservations = $state<Observation[]>([]);
-  let dumpsScannedOnce = $state(false);
-
-  let drillStack = $state<string[]>([]);
+  let scan = $state<ScanCoordinatorState>(createInitialScanState());
   let includeLargeFiles = $state(false);
   let minFileMiB = $state(100);
-
-  let selectedPath = $state<string | null>(null);
-  let checkedPaths = $state<Set<string>>(new Set());
-
-  let activeScanMode = $state<ScanMode | null>(null);
-  let activeScanRoot = $state("");
-  let isScanning = $state(false);
-  let inFlightScans = $state(0);
-  let userCancelled = $state(false);
-  let progress = $state<ProgressEvent | null>(null);
-  let retryingPath = $state<string | null>(null);
-  let retryOrigin = $state<RetryOrigin | null>(null);
 
   let quarantineEntries = $state<QuarantineEntry[]>([]);
   let stagingBusy = $state(false);
@@ -100,6 +92,15 @@
   let snapshotsLoading = $state(false);
   let snapshotsDrawerOpen = $state(false);
   let snapshotsReqId = 0;
+
+  let historyEntries = $state<HistoryEntry[]>([]);
+  let historyBeforeId = $state("");
+  let historyAfterId = $state("");
+  let scanDiff = $state<ScanDiff | null>(null);
+  let historyLoading = $state(false);
+  let historyError = $state<string | null>(null);
+  let historyReqId = 0;
+  let diffReqId = 0;
 
   let exportingReport = $state(false);
 
@@ -127,29 +128,22 @@
     }
   });
 
-  let visibleObservations = $derived.by(() => {
-    if (activeTab === "dumps") return dumpsObservations;
-    if (drillStack.length > 0) return inspectObservations;
-    return overviewObservations;
-  });
+  let visibleObservations = $derived(getVisibleObservations(scan, activeTab));
 
   let selectedObservation = $derived.by(() => {
-    if (!selectedPath) return null;
-    return visibleObservations.find((obs) => obs.path === selectedPath) ?? null;
+    if (!scan.selectedPath) return null;
+    return visibleObservations.find((obs) => obs.path === scan.selectedPath) ?? null;
   });
 
-  let stagedQuarantineBytes = $derived(
-    quarantineEntries
-      .filter((entry) => entry.status === "staged")
-      .reduce((sum, entry) => sum + (entry.allocatedBytes || 0), 0)
-  );
+  let stagedQuarantineBytes = $derived(summarizeStagedQuarantine(quarantineEntries).bytes);
 
   let snapshotCount = $derived(
     snapshotsReport?.available ? snapshotsReport.snapshots.length : 0
   );
 
   let canExport = $derived(
-    hasScanned && (overviewObservations.length > 0 || dumpsObservations.length > 0)
+    scan.hasScanned &&
+      (scan.overviewObservations.length > 0 || scan.dumpsObservations.length > 0)
   );
 
   function showToast(msg: string) {
@@ -197,20 +191,98 @@
     }
   }
 
+  function applyHistoryEntries(entries: HistoryEntry[]) {
+    const previousLatestId = historyEntries[0]?.id ?? "";
+    historyEntries = entries;
+    const picked = pickDefaultComparison(
+      entries,
+      historyBeforeId,
+      historyAfterId,
+      previousLatestId
+    );
+    historyBeforeId = picked.beforeId;
+    historyAfterId = picked.afterId;
+    if (entries.length < 2) {
+      scanDiff = null;
+    }
+  }
+
+  async function loadScanDiff(beforeId: string, afterId: string) {
+    if (!beforeId || !afterId || beforeId === afterId) {
+      scanDiff = null;
+      return;
+    }
+    const reqId = ++diffReqId;
+    historyLoading = true;
+    historyError = null;
+    try {
+      const result = await fetchScanDiff(beforeId, afterId);
+      if (reqId !== diffReqId) return;
+      scanDiff = result;
+    } catch (err) {
+      if (reqId !== diffReqId) return;
+      scanDiff = null;
+      historyError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (reqId === diffReqId) {
+        historyLoading = false;
+      }
+    }
+  }
+
+  function maybeLoadActiveHistoryDiff() {
+    if (
+      activeTab === "history" &&
+      historyBeforeId &&
+      historyAfterId &&
+      historyBeforeId !== historyAfterId
+    ) {
+      return loadScanDiff(historyBeforeId, historyAfterId);
+    }
+    return Promise.resolve();
+  }
+
+  async function refreshHistory() {
+    const reqId = ++historyReqId;
+    historyLoading = true;
+    historyError = null;
+    try {
+      const entries = await fetchScanHistory();
+      if (reqId !== historyReqId) return;
+      applyHistoryEntries(entries);
+      await maybeLoadActiveHistoryDiff();
+    } catch (err) {
+      if (reqId !== historyReqId) return;
+      historyError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (reqId === historyReqId) {
+        historyLoading = false;
+      }
+    }
+  }
+
+  function handleSelectHistoryBefore(id: string) {
+    historyBeforeId = id;
+    void loadScanDiff(id, historyAfterId);
+  }
+
+  function handleSelectHistoryAfter(id: string) {
+    historyAfterId = id;
+    void loadScanDiff(historyBeforeId, id);
+  }
+
+  function handleStartScanFromHistory() {
+    activeTab = "overview";
+    void startFullScan();
+  }
+
   async function refreshSnapshots() {
     const reqId = ++snapshotsReqId;
     snapshotsLoading = true;
     try {
-      const raw = await ListLocalSnapshots();
+      const report = await fetchLocalSnapshots();
       if (reqId !== snapshotsReqId) return;
-      snapshotsReport = {
-        available: Boolean(raw?.available),
-        unavailableReason: raw?.unavailableReason,
-        detail: raw?.detail,
-        snapshots: Array.isArray(raw?.snapshots) ? (raw.snapshots as SnapshotReport["snapshots"]) : [],
-        guidedThinCommand: raw?.guidedThinCommand ?? "",
-        checkedAtUnix: raw?.checkedAtUnix ?? 0
-      };
+      snapshotsReport = report;
     } catch (err) {
       if (reqId !== snapshotsReqId) return;
       snapshotsReport = {
@@ -235,40 +307,29 @@
   function handleOpenSnapshotsFromQuarantine() {
     activeTab = "overview";
     snapshotsDrawerOpen = true;
-    const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
-    if (!selectedPath || !list.some((obs) => obs.path === selectedPath)) {
-      selectedPath = list[0]?.path ?? null;
+    const list =
+      scan.drillStack.length > 0 ? scan.inspectObservations : scan.overviewObservations;
+    if (!scan.selectedPath || !list.some((obs) => obs.path === scan.selectedPath)) {
+      scan = { ...scan, selectedPath: list[0]?.path ?? null };
     }
   }
 
   async function handleExportReport(format: ReportFormat) {
-    if (exportingReport || isScanning || !canExport) return;
+    if (exportingReport || scan.isScanning || !canExport) return;
     exportingReport = true;
     try {
-      const payload = {
+      const result = await exportReport({
         format,
         locale: resolvedLocale,
-        volume: volumeInfo ?? {
-          path: homeDir || "/",
-          totalBytes: 0,
-          usedBytes: 0,
-          availableBytes: 0
-        },
-        overview: overviewObservations,
-        dumps: dumpsObservations,
-        drillPath: drillStack.length > 0 ? drillStack[drillStack.length - 1] : "",
-        drillItems: drillStack.length > 0 ? inspectObservations : [],
-        snapshots: snapshotsReport ?? {
-          available: false,
-          unavailableReason: "",
-          snapshots: [],
-          guidedThinCommand: "",
-          checkedAtUnix: 0
-        },
-        quarantineCount: quarantineEntries.filter((entry) => entry.status === "staged").length,
-        quarantineBytes: stagedQuarantineBytes
-      };
-      const result = await ExportDiagnosticReport(wailsReport.ExportRequest.createFrom(payload));
+        volume: volumeInfo,
+        homeDir,
+        overview: scan.overviewObservations,
+        dumps: scan.dumpsObservations,
+        drillStack: scan.drillStack,
+        inspectObservations: scan.inspectObservations,
+        snapshots: snapshotsReport,
+        quarantineEntries
+      });
       if (result?.cancelled) {
         return;
       }
@@ -285,9 +346,9 @@
 
   async function loadSettings() {
     try {
-      const loaded = await GetSettings();
+      const loaded = await fetchSettings();
       if (loaded) {
-        settings = loaded as unknown as Settings;
+        settings = loaded;
         includeLargeFiles = loaded.includeLargeFilesByDefault;
         minFileMiB = loaded.largeFileMiB || 100;
       }
@@ -300,8 +361,8 @@
     savingSettings = true;
     settingsError = null;
     try {
-      const saved = await SaveSettings(wailsConfig.Settings.createFrom(next));
-      settings = saved as unknown as Settings;
+      const saved = await persistSettings(next);
+      settings = saved;
       previewLanguage = null;
       includeLargeFiles = saved.includeLargeFilesByDefault;
       minFileMiB = saved.largeFileMiB || 100;
@@ -309,7 +370,7 @@
       showToast(
         translate(
           savedLocale,
-          hasScanned ? "toast.settingsSavedRescan" : "toast.settingsSaved"
+          scan.hasScanned ? "toast.settingsSavedRescan" : "toast.settingsSaved"
         )
       );
       activeTab = "overview";
@@ -324,8 +385,8 @@
     savingSettings = true;
     settingsError = null;
     try {
-      const reset = await ResetSettings();
-      settings = reset as unknown as Settings;
+      const reset = await restoreDefaultSettings();
+      settings = reset;
       previewLanguage = null;
       includeLargeFiles = reset.includeLargeFilesByDefault;
       minFileMiB = reset.largeFileMiB || 100;
@@ -349,205 +410,66 @@
     }
   }
 
-  async function startFullScan() {
-    const prevMode = activeScanMode;
-    const prevRoot = activeScanRoot;
-    const prevRetryingPath = retryingPath;
-    const prevRetryOrigin = retryOrigin;
-    const prevActiveTab = activeTab;
-    const prevDrillStack = drillStack;
-    const prevCheckedPaths = checkedPaths;
-    const prevSelectedPath = selectedPath;
-    const prevOverviewObservations = overviewObservations;
-    const prevDumpsObservations = dumpsObservations;
-    const prevDumpsScannedOnce = dumpsScannedOnce;
-    const prevProgress = progress;
-    activeTab = "overview";
-    drillStack = [];
-    checkedPaths = new Set();
-    selectedPath = null;
-    overviewObservations = [];
-    dumpsObservations = [];
-    dumpsScannedOnce = settings?.presets.hprofDumps ?? true;
-    progress = {
-      completed: 0,
-      total: 0,
-      currentPath: "",
-      elapsedMs: 0,
-      phase: "overview",
-      percent: 2
-    };
-    retryingPath = null;
-    retryOrigin = null;
-    userCancelled = false;
-    activeScanMode = "full";
-    activeScanRoot = "";
-    inFlightScans += 1;
-    isScanning = true;
+  async function runScanTransition(
+    req: Parameters<typeof beginScanTransition>[1],
+    rpc: () => Promise<void>,
+    errorKey: "toast.scanStartError" | "toast.inspectError" | "toast.dumpsError" | "toast.retryError",
+    nextTab?: ActiveTab
+  ) {
+    const prevTab = activeTab;
+    const { next, rollback } = beginScanTransition(scan, req);
+    if (nextTab) activeTab = nextTab;
+    scan = next;
     try {
-      await StartFullScan();
+      await rpc();
     } catch (err) {
-      activeTab = prevActiveTab;
-      drillStack = prevDrillStack;
-      checkedPaths = prevCheckedPaths;
-      selectedPath = prevSelectedPath;
-      overviewObservations = prevOverviewObservations;
-      dumpsObservations = prevDumpsObservations;
-      dumpsScannedOnce = prevDumpsScannedOnce;
-      progress = prevProgress;
-      inFlightScans = Math.max(0, inFlightScans - 1);
-      if (inFlightScans === 0) {
-        isScanning = false;
-        activeScanMode = null;
-        activeScanRoot = "";
-        retryingPath = null;
-        retryOrigin = null;
-      } else {
-        activeScanMode = prevMode;
-        activeScanRoot = prevRoot;
-        retryingPath = prevRetryingPath;
-        retryOrigin = prevRetryOrigin;
-      }
-      showToast(
-        t("toast.scanStartError", { error: err instanceof Error ? err.message : String(err) })
-      );
+      activeTab = prevTab;
+      scan = rollbackScanTransition(scan, rollback);
+      showToast(t(errorKey, { error: err instanceof Error ? err.message : String(err) }));
     }
+  }
+
+  async function startFullScan() {
+    await runScanTransition(
+      { mode: "full", includeDumps: settings?.presets.hprofDumps ?? true },
+      () => StartFullScan(),
+      "toast.scanStartError",
+      "overview"
+    );
   }
 
   async function startInspectScan(rootPath: string, nextDrillStack?: string[]) {
-    const prevMode = activeScanMode;
-    const prevRoot = activeScanRoot;
-    const prevRetryingPath = retryingPath;
-    const prevRetryOrigin = retryOrigin;
-    const prevDrillStack = drillStack;
-    const prevInspectObservations = inspectObservations;
-    const prevSelectedPath = selectedPath;
-    const prevCheckedPaths = checkedPaths;
-    if (nextDrillStack) {
-      drillStack = nextDrillStack;
-    }
-    checkedPaths = new Set();
-    selectedPath = null;
-    inspectObservations = [];
-    progress = null;
-    retryingPath = null;
-    retryOrigin = null;
-    userCancelled = false;
-    activeScanMode = "inspect";
-    activeScanRoot = rootPath;
-    inFlightScans += 1;
-    isScanning = true;
-    try {
-      await InspectRoot(
-        rootPath,
-        includeLargeFiles,
-        minFileMiB,
-        settings?.budgetSeconds || DEFAULT_INSPECT_BUDGET
-      );
-    } catch (err) {
-      drillStack = prevDrillStack;
-      inspectObservations = prevInspectObservations;
-      selectedPath = prevSelectedPath;
-      checkedPaths = prevCheckedPaths;
-      inFlightScans = Math.max(0, inFlightScans - 1);
-      if (inFlightScans === 0) {
-        isScanning = false;
-        activeScanMode = null;
-        activeScanRoot = "";
-        retryingPath = null;
-        retryOrigin = null;
-      } else {
-        activeScanMode = prevMode;
-        activeScanRoot = prevRoot;
-        retryingPath = prevRetryingPath;
-        retryOrigin = prevRetryOrigin;
-      }
-      showToast(
-        t("toast.inspectError", { error: err instanceof Error ? err.message : String(err) })
-      );
-    }
+    await runScanTransition(
+      { mode: "inspect", rootPath, nextDrillStack },
+      () =>
+        InspectRoot(
+          rootPath,
+          includeLargeFiles,
+          minFileMiB,
+          settings?.budgetSeconds || DEFAULT_INSPECT_BUDGET
+        ),
+      "toast.inspectError"
+    );
   }
 
   async function startDumpsScan() {
-    const prevMode = activeScanMode;
-    const prevRoot = activeScanRoot;
-    const prevRetryingPath = retryingPath;
-    const prevRetryOrigin = retryOrigin;
-    checkedPaths = new Set();
-    selectedPath = null;
-    dumpsObservations = [];
-    dumpsScannedOnce = true;
-    progress = null;
-    retryingPath = null;
-    retryOrigin = null;
-    userCancelled = false;
-    activeScanMode = "dumps";
-    activeScanRoot = "";
-    inFlightScans += 1;
-    isScanning = true;
-    try {
-      await ScanDumps();
-    } catch (err) {
-      inFlightScans = Math.max(0, inFlightScans - 1);
-      if (inFlightScans === 0) {
-        isScanning = false;
-        activeScanMode = null;
-        activeScanRoot = "";
-        retryingPath = null;
-        retryOrigin = null;
-      } else {
-        activeScanMode = prevMode;
-        activeScanRoot = prevRoot;
-        retryingPath = prevRetryingPath;
-        retryOrigin = prevRetryOrigin;
-      }
-      showToast(
-        t("toast.dumpsError", { error: err instanceof Error ? err.message : String(err) })
-      );
-    }
+    await runScanTransition({ mode: "dumps" }, () => ScanDumps(), "toast.dumpsError");
   }
 
   async function handleRetryArea(path: string, budgetSeconds: number) {
-    const prevMode = activeScanMode;
-    const prevRoot = activeScanRoot;
-    const prevRetryingPath = retryingPath;
-    const prevRetryOrigin = retryOrigin;
-    retryingPath = path;
-    retryOrigin = createRetryOrigin(drillStack);
-    progress = null;
-    userCancelled = false;
-    activeScanMode = "retry";
-    activeScanRoot = path;
-    inFlightScans += 1;
-    isScanning = true;
-    try {
-      await RetryArea(path, budgetSeconds);
-    } catch (err) {
-      inFlightScans = Math.max(0, inFlightScans - 1);
-      if (inFlightScans === 0) {
-        isScanning = false;
-        activeScanMode = null;
-        activeScanRoot = "";
-        retryingPath = null;
-        retryOrigin = null;
-      } else {
-        activeScanMode = prevMode;
-        activeScanRoot = prevRoot;
-        retryingPath = prevRetryingPath;
-        retryOrigin = prevRetryOrigin;
-      }
-      showToast(
-        t("toast.retryError", { error: err instanceof Error ? err.message : String(err) })
-      );
-    }
+    await runScanTransition(
+      { mode: "retry", path },
+      () => RetryArea(path, budgetSeconds),
+      "toast.retryError"
+    );
   }
 
   async function handleCancelScan(silent = false) {
-    userCancelled = silent !== true;
+    scan = { ...scan, userCancelled: silent !== true };
     try {
       await CancelScan();
     } catch {
-      userCancelled = false;
+      scan = { ...scan, userCancelled: false };
     }
   }
 
@@ -558,19 +480,22 @@
       previewLanguage = null;
     }
     activeTab = tab;
-    checkedPaths = new Set();
+    scan = { ...scan, checkedPaths: new Set() };
 
     if (tab === "dumps") {
-      if (!isScanning && hasScanned && !dumpsScannedOnce) {
+      if (!scan.isScanning && scan.hasScanned && !scan.dumpsScannedOnce) {
         void startDumpsScan();
       } else {
-        selectedPath = dumpsObservations[0]?.path ?? null;
+        scan = { ...scan, selectedPath: scan.dumpsObservations[0]?.path ?? null };
       }
     } else if (tab === "overview") {
-      const list = drillStack.length > 0 ? inspectObservations : overviewObservations;
-      selectedPath = list[0]?.path ?? null;
+      const list =
+        scan.drillStack.length > 0 ? scan.inspectObservations : scan.overviewObservations;
+      scan = { ...scan, selectedPath: list[0]?.path ?? null };
     } else if (tab === "quarantine") {
       void refreshQuarantine();
+    } else if (tab === "history") {
+      void refreshHistory();
     } else if (tab === "settings") {
       settingsError = null;
       if (!settings) void loadSettings();
@@ -584,12 +509,17 @@
       showToast(t("toast.quarantineRefreshed"));
       return;
     }
+    if (activeTab === "history") {
+      activeTab = "overview";
+      void startFullScan();
+      return;
+    }
     if (activeTab === "dumps") {
       void startDumpsScan();
       return;
     }
-    if (drillStack.length > 0) {
-      void startInspectScan(drillStack[drillStack.length - 1]);
+    if (scan.drillStack.length > 0) {
+      void startInspectScan(scan.drillStack[scan.drillStack.length - 1]);
     } else {
       void startFullScan();
     }
@@ -597,53 +527,58 @@
 
   function handleDrill(path: string) {
     const nextStack =
-      drillStack[drillStack.length - 1] !== path ? [...drillStack, path] : drillStack;
+      scan.drillStack[scan.drillStack.length - 1] !== path
+        ? [...scan.drillStack, path]
+        : scan.drillStack;
     void startInspectScan(path, nextStack);
   }
 
   async function handleNavigateBreadcrumb(index: number | null) {
     if (index === null) {
-      if (shouldCancelOnNavigateOverview(isScanning, activeScanMode)) {
+      if (shouldCancelOnNavigateOverview(scan.isScanning, scan.activeScanMode)) {
         await handleCancelScan(true);
       }
-      drillStack = [];
-      checkedPaths = new Set();
-      selectedPath = overviewObservations[0]?.path ?? null;
+      scan = {
+        ...scan,
+        drillStack: [],
+        checkedPaths: new Set(),
+        selectedPath: scan.overviewObservations[0]?.path ?? null
+      };
       return;
     }
-    const target = drillStack[index];
+    const target = scan.drillStack[index];
     if (!target) return;
-    void startInspectScan(target, drillStack.slice(0, index + 1));
+    void startInspectScan(target, scan.drillStack.slice(0, index + 1));
   }
 
   function handleToggleLargeFiles(enabled: boolean) {
     includeLargeFiles = enabled;
-    if (drillStack.length > 0) {
-      void startInspectScan(drillStack[drillStack.length - 1]);
+    if (scan.drillStack.length > 0) {
+      void startInspectScan(scan.drillStack[scan.drillStack.length - 1]);
     }
   }
 
   function handleChangeMinFileMiB(mib: number) {
     minFileMiB = mib;
-    if (includeLargeFiles && drillStack.length > 0) {
-      void startInspectScan(drillStack[drillStack.length - 1]);
+    if (includeLargeFiles && scan.drillStack.length > 0) {
+      void startInspectScan(scan.drillStack[scan.drillStack.length - 1]);
     }
   }
 
   function handleSelectObservation(obs: Observation) {
-    selectedPath = obs.path;
+    scan = { ...scan, selectedPath: obs.path };
   }
 
   function handleToggleCheck(path: string, checked: boolean) {
-    const { next, deselected } = toggleNonOverlappingPath(checkedPaths, path, checked);
-    checkedPaths = next;
+    const { next, deselected } = toggleNonOverlappingPath(scan.checkedPaths, path, checked);
+    scan = { ...scan, checkedPaths: next };
     if (deselected.length > 0) {
       showToast(t("toast.overlapAdjusted"));
     }
   }
 
   function handleClearChecks() {
-    checkedPaths = new Set();
+    scan = { ...scan, checkedPaths: new Set() };
   }
 
   async function handleStagePaths(paths: string[]) {
@@ -652,17 +587,9 @@
     quarantineError = null;
     try {
       const staged = await StageToQuarantine(paths);
-      const stagedSet = new Set(staged.map((entry) => entry.originalPath));
-      if (stagedSet.size > 0) {
-        overviewObservations = overviewObservations.filter((obs) => !stagedSet.has(obs.path));
-        inspectObservations = inspectObservations.filter((obs) => !stagedSet.has(obs.path));
-        dumpsObservations = dumpsObservations.filter((obs) => !stagedSet.has(obs.path));
-
-        checkedPaths = new Set([...checkedPaths].filter((p) => !stagedSet.has(p)));
-
-        if (selectedPath && stagedSet.has(selectedPath)) {
-          selectedPath = visibleObservations[0]?.path ?? null;
-        }
+      const stagedPaths = staged.map((entry) => entry.originalPath);
+      if (stagedPaths.length > 0) {
+        scan = applyStagedRemoval(scan, stagedPaths, activeTab);
         showToast(t("toast.stagedCount", { count: staged.length }));
         await refreshQuarantine();
       }
@@ -680,21 +607,8 @@
 
   async function handleCopyCommand(command: string) {
     if (!command) return;
-    try {
-      const ok = await ClipboardSetText(command);
-      if (ok) {
-        showToast(t("toast.commandCopied"));
-        return;
-      }
-    } catch {
-      // Fallback to browser clipboard API if Wails runtime clipboard is unavailable.
-    }
-    try {
-      await navigator.clipboard.writeText(command);
-      showToast(t("toast.commandCopied"));
-    } catch {
-      showToast(t("toast.commandCopyFailed"));
-    }
+    const copied = await copyTextToClipboard(command);
+    showToast(t(copied ? "toast.commandCopied" : "toast.commandCopyFailed"));
   }
 
   async function handleRevealInFinder(path: string) {
@@ -749,144 +663,52 @@
     };
     mediaQuery.addEventListener("change", onThemeMediaChange);
 
-    const unsubscribers: Array<() => void> = [];
-    if (typeof window !== "undefined" && (window as unknown as { runtime?: unknown }).runtime) {
-      unsubscribers.push(
-        EventsOn("scan:progress", (ev: ProgressEvent) => {
-          progress = ev;
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("scan:observation", (obs: Observation) => {
-          if (!obs || !obs.path) return;
-          if (!homeDir) {
-            const inferred = inferHomeDirFromObservation(obs);
-            if (inferred) homeDir = inferred;
-          }
-
-          if (activeScanMode === "full") {
-            if (obs.source === "dumps") {
-              dumpsObservations = upsertAndSortObservations(dumpsObservations, obs);
-            } else {
-              overviewObservations = upsertAndSortObservations(overviewObservations, obs);
-            }
-          } else if (activeScanMode === "dumps") {
-            if (obs.category !== "possible_dump" && !obs.path.toLowerCase().endsWith(".hprof")) {
-              return;
-            }
-            dumpsObservations = upsertAndSortObservations(dumpsObservations, obs);
-            if (!selectedPath && activeTab === "dumps") {
-              selectedPath = dumpsObservations[0]?.path ?? null;
-            }
-          } else if (activeScanMode === "inspect") {
-            const currentRoot = activeScanRoot || drillStack[drillStack.length - 1];
-            if (
-              currentRoot &&
-              obs.path !== currentRoot &&
-              !obs.path.startsWith(currentRoot === "/" ? "/" : `${currentRoot}/`)
-            ) {
-              return;
-            }
-            inspectObservations = upsertAndSortObservations(inspectObservations, obs);
-            if (!selectedPath && activeTab === "overview" && drillStack.length > 0) {
-              selectedPath = inspectObservations[0]?.path ?? null;
-            }
-          } else if (activeScanMode === "retry") {
-            const target = resolveRetryObservationTarget(
-              retryOrigin,
-              retryingPath,
-              obs.path,
-              drillStack
-            );
-            if (target === "inspect") {
-              inspectObservations = upsertAndSortObservations(inspectObservations, obs);
-            } else if (target === "overview") {
-              overviewObservations = upsertAndSortObservations(overviewObservations, obs);
-            }
-          } else if (activeScanMode === "overview") {
-            overviewObservations = upsertAndSortObservations(overviewObservations, obs);
-            if (!selectedPath && activeTab === "overview" && drillStack.length === 0) {
-              selectedPath = overviewObservations[0]?.path ?? null;
-            }
-          }
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("scan:done", (ev: ScanDoneEvent) => {
-          inFlightScans = Math.max(0, inFlightScans - 1);
-
-          // Ignore completion events from superseded scans while a newer scan is still in flight.
-          if (inFlightScans > 0) {
-            return;
-          }
-
-          if (ev?.mode && activeScanMode && ev.mode !== activeScanMode) {
-            return;
-          }
-
-          const evRoot = ev?.root ?? "";
-          if (
-            (activeScanMode === "inspect" || activeScanMode === "retry") &&
-            activeScanRoot &&
-            evRoot !== activeScanRoot
-          ) {
-            return;
-          }
-
-          const finishedMode = activeScanMode || ev?.mode || null;
-          const wasUserCancelled = userCancelled;
-          userCancelled = false;
-          isScanning = false;
-          retryingPath = null;
-          retryOrigin = null;
-          activeScanMode = null;
-          activeScanRoot = "";
-
-          if (finishedMode === "full") {
-            if (overviewObservations.length > 0 || dumpsObservations.length > 0 || !ev?.cancelled) {
-              hasScanned = true;
-              if (activeTab === "overview" && drillStack.length === 0) {
-                selectedPath = overviewObservations[0]?.path ?? null;
-              } else if (activeTab === "dumps") {
-                selectedPath = dumpsObservations[0]?.path ?? null;
-              }
-            }
-          }
-
-          if (ev?.error) {
-            showToast(t("toast.scanEndedError", { error: ev.error }));
-          } else if (ev?.cancelled && wasUserCancelled) {
-            showToast(t("toast.scanStopped"));
-          } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
-            showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
-          }
-          void refreshSnapshots();
-        })
-      );
-
-      unsubscribers.push(
-        EventsOn("quarantine:updated", (entries: QuarantineEntry[]) => {
-          quarantineEntries = Array.isArray(entries) ? entries : [];
-        })
-      );
-    }
+    const unsubscribeBackend = subscribeBackendEvents({
+      onProgress: (ev) => {
+        scan = { ...scan, progress: ev };
+      },
+      onObservation: (obs) => {
+        if (!obs || !obs.path) return;
+        if (!homeDir) {
+          const inferred = inferHomeDirFromObservation(obs);
+          if (inferred) homeDir = inferred;
+        }
+        scan = applyObservationEvent(scan, obs, activeTab);
+      },
+      onScanDone: (ev) => {
+        const outcome = applyScanDoneEvent(scan, ev, activeTab);
+        scan = outcome.next;
+        if (outcome.ignored) {
+          return;
+        }
+        if (ev?.error) {
+          showToast(t("toast.scanEndedError", { error: ev.error }));
+        } else if (ev?.cancelled && outcome.wasUserCancelled) {
+          showToast(t("toast.scanStopped"));
+        } else if (ev?.mode === "retry" && ev.root && !ev.cancelled) {
+          showToast(t("toast.areaResumed", { path: shortenHomePath(ev.root, homeDir) }));
+        }
+        void refreshSnapshots();
+      },
+      onQuarantineUpdated: (entries) => {
+        quarantineEntries = entries;
+      },
+      onHistoryUpdated: (entries) => {
+        historyReqId++;
+        applyHistoryEntries(entries);
+        void maybeLoadActiveHistoryDiff();
+      }
+    });
 
     void refreshVolumeInfo();
     void refreshQuarantine();
+    void refreshHistory();
     void refreshSnapshots();
     void loadSettings();
 
     return () => {
       mediaQuery.removeEventListener("change", onThemeMediaChange);
-      for (const unsub of unsubscribers) {
-        try {
-          unsub();
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
+      unsubscribeBackend();
       if (toastTimer) clearTimeout(toastTimer);
     };
   });
@@ -899,8 +721,9 @@
     {volumeInfo}
     quarantineCount={quarantineEntries.length}
     quarantineBytes={stagedQuarantineBytes}
-    {isScanning}
-    {hasScanned}
+    historyCount={historyEntries.length}
+    isScanning={scan.isScanning}
+    hasScanned={scan.hasScanned}
     {resolvedTheme}
     onSelectTab={handleSelectTab}
     onRescan={handleRescan}
@@ -921,6 +744,22 @@
       onPurge={handlePurge}
       onDismissError={() => (quarantineError = null)}
       onOpenSnapshots={handleOpenSnapshotsFromQuarantine}
+    />
+  {:else if activeTab === "history"}
+    <HistoryView
+      locale={resolvedLocale}
+      entries={historyEntries}
+      beforeId={historyBeforeId}
+      afterId={historyAfterId}
+      diff={scanDiff}
+      loading={historyLoading}
+      errorMessage={historyError}
+      isScanning={scan.isScanning}
+      onSelectBefore={handleSelectHistoryBefore}
+      onSelectAfter={handleSelectHistoryAfter}
+      onRefresh={refreshHistory}
+      onDismissError={() => (historyError = null)}
+      onStartScan={handleStartScanFromHistory}
     />
   {:else if activeTab === "settings"}
     {#if settings}
@@ -965,16 +804,16 @@
       />
     {/if}
 
-    {#if (isScanning && activeScanMode === "full") || (!hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
+    {#if (scan.isScanning && scan.activeScanMode === "full") || (!scan.hasScanned && (activeTab === "overview" || activeTab === "dumps"))}
       <ScanHub
         locale={resolvedLocale}
-        mode={isScanning && activeScanMode === "full" ? "scanning" : "idle"}
+        mode={scan.isScanning && scan.activeScanMode === "full" ? "scanning" : "idle"}
         {volumeInfo}
         {settings}
         {homeDir}
-        {progress}
-        overviewCount={overviewObservations.length}
-        dumpsCount={dumpsObservations.length}
+        progress={scan.progress}
+        overviewCount={scan.overviewObservations.length}
+        dumpsCount={scan.dumpsObservations.length}
         snapshotCount={activeTab === "overview" ? snapshotCount : 0}
         snapshotsOpen={activeTab === "overview" && snapshotsDrawerOpen}
         onStartScan={startFullScan}
@@ -989,13 +828,13 @@
             locale={resolvedLocale}
             mode={activeTab === "dumps" ? "dumps" : "overview"}
             observations={visibleObservations}
-            drillStack={activeTab === "overview" ? drillStack : []}
+            drillStack={activeTab === "overview" ? scan.drillStack : []}
             {homeDir}
-            {selectedPath}
-            {checkedPaths}
-            {isScanning}
-            {progress}
-            {retryingPath}
+            selectedPath={scan.selectedPath}
+            checkedPaths={scan.checkedPaths}
+            isScanning={scan.isScanning}
+            progress={scan.progress}
+            retryingPath={scan.retryingPath}
             {stagingBusy}
             {includeLargeFiles}
             {minFileMiB}
@@ -1021,7 +860,7 @@
         <Inspector
           locale={resolvedLocale}
           observation={selectedObservation}
-          {retryingPath}
+          retryingPath={scan.retryingPath}
           {stagingBusy}
           onStage={handleStagePaths}
           onCopyCommand={handleCopyCommand}

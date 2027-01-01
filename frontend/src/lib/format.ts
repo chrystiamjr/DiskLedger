@@ -44,39 +44,6 @@ export function sharedApfsBytes(
   return (obs.allocatedBytes ?? 0) - (obs.privateBytes ?? 0);
 }
 
-export function shortenHomePath(path: string, homeDir?: string): string {
-  if (!path || !homeDir) {
-    return path;
-  }
-  const cleanHome = homeDir.length > 1 ? homeDir.replace(/\/+$/, "") : homeDir;
-  if (!cleanHome || cleanHome === "/") {
-    return path;
-  }
-  if (path === cleanHome) {
-    return "~";
-  }
-  if (path.startsWith(`${cleanHome}/`)) {
-    return `~${path.slice(cleanHome.length)}`;
-  }
-  return path;
-}
-
-export function inferHomeDirFromObservation(obs: Observation): string {
-  if (!obs.path || !obs.displayPath) {
-    return "";
-  }
-  if (obs.displayPath === "~") {
-    return obs.path;
-  }
-  if (obs.displayPath.startsWith("~/")) {
-    const suffix = obs.displayPath.slice(1);
-    if (obs.path.endsWith(suffix)) {
-      return obs.path.slice(0, obs.path.length - suffix.length);
-    }
-  }
-  return "";
-}
-
 export function isAttentionStatus(status: ObservationStatus): boolean {
   return (
     status === "timeout" ||
@@ -158,6 +125,7 @@ export function formatVolumeUsedPercent(usedBytes: number, totalBytes: number): 
 const CATEGORY_KEYS: Record<string, MessageKey> = {
   virtual_disk: "cat.virtual_disk",
   simulators: "cat.simulators",
+  ai_models: "cat.ai_models",
   developer_tools: "cat.developer_tools",
   cache_location: "cat.cache_location",
   development_artifacts: "cat.development_artifacts",
@@ -302,81 +270,6 @@ export function formatQuarantineError(err: unknown, locale: Locale = "pt-BR"): s
   return raw || translate(locale, "qerr.fallback");
 }
 
-function normalizePath(path: string): string {
-  if (!path) return "";
-  if (path === "/") return "/";
-  return path.replace(/\/+$/, "");
-}
-
-export function pathsOverlap(a: string, b: string): boolean {
-  const cleanA = normalizePath(a);
-  const cleanB = normalizePath(b);
-  if (!cleanA || !cleanB) return false;
-  if (cleanA === cleanB) return true;
-  if (cleanA === "/") return cleanB.startsWith("/");
-  if (cleanB === "/") return cleanA.startsWith("/");
-  return cleanA.startsWith(`${cleanB}/`) || cleanB.startsWith(`${cleanA}/`);
-}
-
-export function hasOverlappingPaths(paths: Iterable<string>): boolean {
-  const list = Array.from(paths);
-  for (let i = 0; i < list.length; i++) {
-    for (let j = i + 1; j < list.length; j++) {
-      if (pathsOverlap(list[i], list[j])) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-export function toggleNonOverlappingPath(
-  current: ReadonlySet<string>,
-  path: string,
-  checked: boolean
-): { next: Set<string>; deselected: string[] } {
-  const next = new Set(current);
-  if (!checked) {
-    next.delete(path);
-    return { next, deselected: [] };
-  }
-
-  const deselected: string[] = [];
-  for (const existing of current) {
-    if (existing !== path && pathsOverlap(existing, path)) {
-      next.delete(existing);
-      deselected.push(existing);
-    }
-  }
-  next.add(path);
-  return { next, deselected };
-}
-
-export function pruneOverlappingPaths(paths: Iterable<string>): string[] {
-  const unique = Array.from(new Set(paths));
-  unique.sort((a, b) => {
-    const lenDiff = normalizePath(a).length - normalizePath(b).length;
-    return lenDiff !== 0 ? lenDiff : a.localeCompare(b);
-  });
-
-  const kept: string[] = [];
-  for (const candidate of unique) {
-    if (!kept.some((existing) => pathsOverlap(existing, candidate))) {
-      kept.push(candidate);
-    }
-  }
-  return kept;
-}
-
-export function breadcrumbLabel(path: string, homeDir: string): string {
-  const clean = normalizePath(path);
-  if (!clean || clean === "/") return "/";
-  const cleanHome = normalizePath(homeDir);
-  if (cleanHome && clean === cleanHome) return "~";
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 && idx < clean.length - 1 ? clean.slice(idx + 1) : clean;
-}
-
 export function filterByMinDisplayMiB(
   measured: Observation[],
   minDisplayMiB: number
@@ -397,66 +290,44 @@ export function filterByMinDisplayMiB(
   return { visible, hiddenCount };
 }
 
-export interface CriticalWarning {
-  title: string;
-  reason: string;
-  safeAlternative?: string;
+export function filterByMinAgeDays(
+  measured: Observation[],
+  minAgeDays: number,
+  nowMs: number = Date.now()
+): { visible: Observation[]; hiddenCount: number } {
+  if (!Number.isFinite(minAgeDays) || minAgeDays <= 0) {
+    return { visible: measured, hiddenCount: 0 };
+  }
+  const thresholdMs = minAgeDays * 24 * 60 * 60 * 1000;
+  const visible: Observation[] = [];
+  let hiddenCount = 0;
+  for (const item of measured) {
+    if (!Number.isFinite(item.modTimeUnix) || item.modTimeUnix <= 0) {
+      hiddenCount++;
+      continue;
+    }
+    const ageMs = nowMs - item.modTimeUnix * 1000;
+    if (ageMs < thresholdMs) {
+      hiddenCount++;
+    } else {
+      visible.push(item);
+    }
+  }
+  return { visible, hiddenCount };
 }
 
-export function isCriticalProtected(obs: Observation): boolean {
-  if (obs.eligible) return false;
-  return (
-    obs.category === "virtual_disk" ||
-    obs.category === "system" ||
-    obs.category === "repository_metadata" ||
-    obs.category === "backups"
-  );
-}
-
-export function getCriticalWarning(
-  obs: Observation,
+export function isMeaningfullySparse(
+  obs: Pick<Observation, "logicalBytes" | "allocatedBytes">,
   locale: Locale = "pt-BR"
-): CriticalWarning | null {
-  if (!isCriticalProtected(obs)) return null;
-
-  const lowerPath = obs.path.toLowerCase();
-  if (lowerPath.endsWith("/docker.raw") || lowerPath.includes("/com.docker.docker")) {
-    return {
-      title: translate(locale, "warn.docker.title"),
-      reason: translate(locale, "warn.docker.reason"),
-      safeAlternative: translate(locale, "warn.docker.safe")
-    };
+): boolean {
+  if (
+    obs.logicalBytes == null ||
+    obs.allocatedBytes == null ||
+    obs.logicalBytes <= obs.allocatedBytes
+  ) {
+    return false;
   }
-
-  if (obs.category === "virtual_disk") {
-    return {
-      title: translate(locale, "warn.vm.title"),
-      reason: translate(locale, "warn.vm.reason"),
-      safeAlternative: translate(locale, "warn.vm.safe")
-    };
-  }
-
-  if (obs.category === "system") {
-    return {
-      title: translate(locale, "warn.system.title"),
-      reason: translate(locale, "warn.system.reason")
-    };
-  }
-
-  if (obs.category === "repository_metadata") {
-    return {
-      title: translate(locale, "warn.git.title"),
-      reason: translate(locale, "warn.git.reason")
-    };
-  }
-
-  if (obs.category === "backups") {
-    return {
-      title: translate(locale, "warn.backups.title"),
-      reason: translate(locale, "warn.backups.reason"),
-      safeAlternative: translate(locale, "warn.backups.safe")
-    };
-  }
-
-  return null;
+  return (
+    formatBinaryBytes(obs.logicalBytes, locale) !== formatBinaryBytes(obs.allocatedBytes, locale)
+  );
 }

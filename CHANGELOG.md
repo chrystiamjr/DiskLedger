@@ -4,6 +4,27 @@ All notable changes to **DiskLedger** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2027-01-01
+
+### Features
+- **report:** add local scan history and before-vs-after diff (`714cf0a`)
+- **release:** automate Homebrew Cask tap distribution (`009b2c3`)
+- **package-stores:** add modern package stores, agent worktrees, and age filter (`2400714`)
+- **guided-views:** add read-only container and Xcode detail views (`2d391e6`)
+- **ai-radar:** add read-only local AI/LLM model and cache detection (`acf74bb`)
+
+### Performance & Refactor
+- deepen scanner dfs, unify app state paths, and harden tooling (`1c7467f`)
+- unify env config, single safety authority, scanner core, and history e2e (`836b193`)
+- deepen core Go, Svelte, and E2E architecture modules (`613f77c`)
+
+### Documentation
+- **roadmap:** defer Apple Developer code signing and notarization (`149245c`)
+
+### CI & Tooling
+- **bridge:** make scan cancellation test deterministic on fast runners (`ad47b62`)
+- **e2e:** automate AI/LLM radar UI and guardrail verification (`049ce7d`)
+
 ## [0.3.0] - 2026-12-28
 
 ### Features

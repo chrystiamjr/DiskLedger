@@ -7,12 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/envolvosystems/heap-sweeper/internal/safepath"
 )
 
 // PresetToggles controls which built-in macOS storage groups are included in a full scan.
 type PresetToggles struct {
 	Docker          bool `json:"docker"`
 	Simulators      bool `json:"simulators"`
+	AIModels        bool `json:"aiModels"`
+	PackageStores   bool `json:"packageStores"`
+	AgentWorktrees  bool `json:"agentWorktrees"`
 	Applications    bool `json:"applications"`
 	BuildCaches     bool `json:"buildCaches"`
 	UserCaches      bool `json:"userCaches"`
@@ -55,12 +60,15 @@ const (
 
 // DefaultSettings returns the standard v1.1 DiskLedger scan configuration.
 func DefaultSettings(homeDir string) Settings {
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	return Settings{
 		Language: "auto",
 		Presets: PresetToggles{
 			Docker:          true,
 			Simulators:      true,
+			AIModels:        true,
+			PackageStores:   true,
+			AgentWorktrees:  true,
 			Applications:    true,
 			BuildCaches:     true,
 			UserCaches:      true,
@@ -140,7 +148,7 @@ func ValidateSettings(s Settings) error {
 
 // LoadSettings reads settings.json if present, otherwise seeds defaults from legacy config.conf.
 func LoadSettings(settingsPath, legacyConfigPath, homeDir string) (Settings, error) {
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	defaults := DefaultSettings(cleanHome)
 
 	if strings.TrimSpace(settingsPath) != "" {
@@ -181,7 +189,7 @@ func SaveSettings(settingsPath string, s Settings, homeDir string) (Settings, er
 	if strings.TrimSpace(settingsPath) == "" {
 		return Settings{}, errors.New("settings path is required")
 	}
-	cleanHome := resolveHome(homeDir)
+	cleanHome := ResolveHome(homeDir)
 	normalized := normalizeSettings(s, cleanHome)
 	if err := ValidateSettings(normalized); err != nil {
 		return Settings{}, err
@@ -198,47 +206,10 @@ func SaveSettings(settingsPath string, s Settings, homeDir string) (Settings, er
 	}
 	payload = append(payload, '\n')
 
-	tmpFile, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return Settings{}, fmt.Errorf("create temp settings file: %w", err)
+	if err := safepath.WriteFileAtomic(settingsPath, payload, 0o600, ".settings-*.tmp"); err != nil {
+		return Settings{}, fmt.Errorf("write settings %q: %w", settingsPath, err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.Write(payload); err != nil {
-		_ = tmpFile.Close()
-		return Settings{}, fmt.Errorf("write temp settings: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return Settings{}, fmt.Errorf("sync temp settings: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return Settings{}, fmt.Errorf("close temp settings: %w", err)
-	}
-	if err := os.Rename(tmpPath, settingsPath); err != nil {
-		return Settings{}, fmt.Errorf("commit settings %q: %w", settingsPath, err)
-	}
-	cleanup = false
 	return normalized, nil
-}
-
-func resolveHome(homeDir string) string {
-	trimmed := strings.TrimSpace(homeDir)
-	if trimmed == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			trimmed = h
-		}
-	}
-	if trimmed == "" {
-		return ""
-	}
-	return filepath.Clean(trimmed)
 }
 
 func normalizeSettings(s Settings, homeDir string) Settings {
@@ -264,14 +235,10 @@ func normalizePaths(paths []string, homeDir string) []string {
 			continue
 		}
 		if homeDir != "" {
-			if p == "~" {
-				p = homeDir
-			} else if strings.HasPrefix(p, "~/") {
-				p = filepath.Join(homeDir, p[2:])
-			}
-			p = expandHome(p, homeDir)
+			p = safepath.ExpandHome(p, homeDir)
+		} else {
+			p = filepath.Clean(p)
 		}
-		p = filepath.Clean(p)
 		if _, dup := seen[p]; dup {
 			continue
 		}

@@ -2,6 +2,7 @@ package quarantine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -735,6 +736,64 @@ func TestStageRejectsLegacyHeapSweeperStateDir(t *testing.T) {
 	}
 	if _, err := os.Stat(legacyItem); err != nil {
 		t.Errorf("legacy quarantine file should remain untouched: %v", err)
+	}
+}
+
+func TestStageUsesInjectedLaunchctlLookupAdapter(t *testing.T) {
+	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
+	stateDir := filepath.Join(root, "state")
+	customOllama := filepath.Join(homeDir, "custom-ollama-models")
+	modelBlob := filepath.Join(customOllama, "blobs", "sha256-abc")
+	if err := os.MkdirAll(filepath.Dir(modelBlob), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modelBlob, []byte("weights"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	called := 0
+	m := NewManager(stateDir, homeDir)
+	m.SetLaunchctlLookup(func(_ context.Context, key string) string {
+		if key == "OLLAMA_MODELS" {
+			called++
+			return customOllama
+		}
+		return ""
+	})
+
+	if _, err := m.Stage([]string{modelBlob}); !errors.Is(err, ErrNotEligible) {
+		t.Fatalf("Stage(customOllama blob) err = %v, want ErrNotEligible", err)
+	}
+	if called != 1 {
+		t.Fatalf("expected injected launchctl lookup called once, got %d", called)
+	}
+	if _, err := os.Stat(modelBlob); err != nil {
+		t.Fatalf("protected Ollama model blob must remain untouched: %v", err)
+	}
+}
+
+func TestStageBlocksXDGStateLegacyHeapSweeperDir(t *testing.T) {
+	homeDir := t.TempDir()
+	xdgState := filepath.Join(t.TempDir(), "xdg-state")
+	t.Setenv("XDG_STATE_HOME", xdgState)
+
+	stateDir := filepath.Join(xdgState, "diskledger")
+	legacyDir := filepath.Join(xdgState, "heap-sweeper", "quarantine")
+	legacyFile := filepath.Join(legacyDir, "artifact.hprof")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManager(stateDir, homeDir)
+	if _, err := m.Stage([]string{legacyFile}); !errors.Is(err, ErrNotEligible) {
+		t.Fatalf("Stage(XDG_STATE_HOME/heap-sweeper file) err = %v, want ErrNotEligible", err)
+	}
+	if _, err := os.Stat(legacyFile); err != nil {
+		t.Fatalf("legacy XDG state file must remain untouched: %v", err)
 	}
 }
 

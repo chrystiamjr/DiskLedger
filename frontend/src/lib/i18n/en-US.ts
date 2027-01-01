@@ -4,6 +4,7 @@ export const enUS = {
   "topbar.tabOverview": "Overview",
   "topbar.tabDumps": ".hprof Dumps",
   "topbar.tabQuarantine": "Quarantine",
+  "topbar.tabHistory": "History",
   "topbar.tabSettings": "Settings",
   "topbar.volumeTooltip": "Main volume: {used} used of {total} ({available} free)",
   "topbar.volumeTooltipFallback": "Main volume capacity",
@@ -56,6 +57,12 @@ export const enUS = {
     "{done}/{total} areas completed · occupied space is not additive and does not guarantee recovery",
   "list.showHiddenSmall": "+{count} < {mib} MiB",
   "list.hideSmall": "hide < {mib} MiB",
+  "list.ageFilterAria": "Filter by minimum modification age",
+  "list.ageAll": "Any age",
+  "list.ageDays": "≥ {days}d old",
+  "list.allNewerThanAgeTitle": "All {count} item(s) were modified within the last {days} days.",
+  "list.allNewerThanAgeSub": "Lower the age filter or clear it to view recently modified areas.",
+  "list.clearAgeFilter": "Show any age",
   "list.legendAria": "Understand bar colors and risk tags",
   "list.legendButton": "Colors",
   "list.legendDialogAria": "Meaning of colors and tags",
@@ -121,8 +128,10 @@ export const enUS = {
   "insp.empty":
     "Select a row to inspect the full path, allocated vs. logical bytes, and the safest action available.",
   "insp.allocatedLabel": "Allocated on disk",
+  "insp.allocatedBlocksLabel": "Allocated blocks",
   "insp.privateLabel": "Private / Reclaimable",
   "insp.logicalLabel": "Logical size",
+  "insp.logicalLimitLabel": "Logical limit",
   "insp.riskLabel": "Risk",
   "insp.modeLabel": "Mode",
   "insp.modified": "Modified {age}",
@@ -135,11 +144,15 @@ export const enUS = {
   "insp.guidanceLabel": "Guidance:",
   "insp.sparseDetail":
     "Sparse file: logical size ({logical}) exceeds allocated blocks ({allocated}). Only allocated blocks consume disk space.",
+  "insp.sparseVmDetail":
+    "Sparse VM disk: the logical limit ({logical}) is the maximum virtual capacity, while allocated blocks ({allocated}) show real physical SSD usage.",
   "insp.sharedApfsDetail":
     "Shared APFS blocks: {shared} of {allocated} are retained by clones or local snapshots; deleting now would immediately free about {private}.",
   "insp.apfsNote":
     "On APFS, allocated space does not guarantee immediate recovery when deleted (clones, local snapshots, and hard links can retain blocks).",
   "insp.guidedCmdLabel": "Read-only inspection command",
+  "insp.guidedCmdsLabel": "Copy-only guided commands",
+  "insp.copyCmdAria": "Copy command {command}",
   "insp.btnRetrying": "Resuming area (120s)…",
   "insp.btnRetry": "Resume only this area (120s)",
   "insp.permReadOnlyTitle": "Read-only:",
@@ -235,10 +248,21 @@ export const enUS = {
   "settings.languageEnUS": "English (US)",
   "settings.languagePtBR": "Português (Brasil)",
   "settings.sectionWhat": "What to scan",
-  "settings.presetDocker": "Docker Desktop",
-  "settings.presetDockerDesc": "~/Library/Containers/com.docker.docker · guided mode",
-  "settings.presetSimulators": "Xcode Simulators",
-  "settings.presetSimulatorsDesc": "User and system CoreSimulator · guided mode",
+  "settings.presetDocker": "Containers (Docker, OrbStack, Colima/Lima)",
+  "settings.presetDockerDesc":
+    "Docker.raw · OrbStack data.img (~8 TB sparse) · ~/OrbStack mount · Colima/Lima diffdisk · guided mode",
+  "settings.presetSimulators": "Xcode & CoreSimulator",
+  "settings.presetSimulatorsDesc":
+    "User/system CoreSimulator & Xcode DerivedData · guided mode",
+  "settings.presetAiModels": "Local AI / LLM models & caches",
+  "settings.presetAiModelsDesc":
+    "Ollama, Hugging Face, LM Studio, and PyTorch/MLX · read-only / guided mode",
+  "settings.presetPackageStores": "Modern package stores & caches",
+  "settings.presetPackageStoresDesc":
+    "uv, pnpm, bun, Cargo (CARGO_HOME + target/), Go (GOCACHE/GOMODCACHE), Playwright & brew · guided mode",
+  "settings.presetAgentWorktrees": "Coding agent git worktrees",
+  "settings.presetAgentWorktreesDesc":
+    "Claude Code, Codex & Cursor worktrees · dirty worktrees strictly read-only",
   "settings.presetApps": "Applications",
   "settings.presetAppsDesc": "/Applications · guided mode",
   "settings.presetBuildCaches": "Build & package caches",
@@ -317,6 +341,7 @@ export const enUS = {
   // Categories, Risk, ActionMode, Status
   "cat.virtual_disk": "Virtual disk",
   "cat.simulators": "Xcode Simulators",
+  "cat.ai_models": "AI / LLM models",
   "cat.developer_tools": "Developer tools",
   "cat.cache_location": "Cache",
   "cat.development_artifacts": "Build artifacts",
@@ -367,7 +392,57 @@ export const enUS = {
   "warn.docker.reason":
     "Stores the entire Docker Desktop virtual disk image (images, containers, volumes, and internal state). Deleting it manually wipes your entire local Docker environment.",
   "warn.docker.safe":
-    "Inspect usage with `docker system df` and clean up through Docker Desktop or the Docker CLI.",
+    "Inspect usage with `docker system df` and clean up via Docker Desktop or copy-only Docker CLI commands (`docker builder prune`, `docker system prune`).",
+  "warn.orbstack.title": "OrbStack sparse virtual disk (data.img) — do not delete manually",
+  "warn.orbstack.reason":
+    "OrbStack uses an APFS sparse virtual disk with a ~8 TB apparent logical limit so it can grow dynamically. Only allocated blocks consume physical SSD space; deleting `data.img` destroys all containers and Linux machines.",
+  "warn.orbstack.safe":
+    "Compare Logical limit vs. Allocated blocks here, then inspect or prune via `docker system df`, `orb status`, `docker builder prune`, or `docker system prune`.",
+  "warn.orbstack_mount.title": "OrbStack virtual filesystem mount (0 B local storage)",
+  "warn.orbstack_mount.reason":
+    "`~/OrbStack` is a live virtual mount exposing running containers and Linux machines to Finder. It consumes 0 bytes on your Mac SSD and is intentionally not traversed; real usage lives inside OrbStack `data.img`.",
+  "warn.orbstack_mount.safe":
+    "Inspect actual allocated blocks in `~/Library/Group Containers/HUAQ24HBR6.dev.orbstack` or run `orb status` in Terminal.",
+  "warn.colima.title": "Colima / Lima virtual disk (diffdisk) — do not delete manually",
+  "warn.colima.reason":
+    "Colima and Lima store VM state in sparse `diffdisk` images that grow on demand and do not auto-shrink when files are deleted inside the VM. Deleting `diffdisk` directly corrupts the VM.",
+  "warn.colima.safe":
+    "Inspect with `colima status` / `limactl list`, prune containers via `docker system prune`, or recreate a lean VM with `colima delete`.",
+  "warn.xcode_derived.title": "Xcode DerivedData — read-only guided breakdown",
+  "warn.xcode_derived.reason":
+    "Stores Xcode build intermediates and search indexes. Direct quarantine is disabled here so active Xcode builds are not disrupted.",
+  "warn.xcode_derived.safe":
+    "Inspect per-project sizes with `du -sh ~/Library/Developer/Xcode/DerivedData/*` or clear manually in Xcode / Terminal when Xcode is closed.",
+  "warn.xcode_simulators.title": "Xcode CoreSimulator — manage via xcrun simctl",
+  "warn.xcode_simulators.reason":
+    "Contains iOS/watchOS/tvOS simulator devices and runtimes managed by Xcode. Removing files manually can leave broken simulator metadata.",
+  "warn.xcode_simulators.safe":
+    "Inspect and clean unused devices/runtimes with copy-only `xcrun simctl` commands (e.g., `xcrun simctl delete unavailable`).",
+  "warn.bun_cache.title": "Bun package cache — avoid `bun pm cache rm`",
+  "warn.bun_cache.reason":
+    "Running `bun pm cache rm` or deleting files directly breaks `<cache>/links/` used by Bun global links and workspaces.",
+  "warn.bun_cache.safe":
+    "Preview with `bun pm cache prune --dry-run` and prune safely by age with `bun pm cache prune --max-age 30`.",
+  "warn.worktree_dirty.title": "Dirty git worktree — uncommitted changes protected",
+  "warn.worktree_dirty.reason":
+    "Read-only `git status --porcelain` detected uncommitted or untracked changes in this coding-agent worktree. Removal commands and quarantine are blocked.",
+  "warn.worktree_dirty.safe":
+    "Review and commit or stash your changes inside this worktree first.",
+  "warn.worktree_unknown.title": "Git worktree status unverified (fail-closed read-only)",
+  "warn.worktree_unknown.reason":
+    "DiskLedger could not verify whether this git worktree is clean (`git status` unavailable or timed out), so all removal suggestions remain blocked.",
+  "warn.worktree_unknown.safe":
+    "Check `git status` manually in Terminal before any cleanup.",
+  "warn.worktree_clean.title": "Clean coding-agent git worktree",
+  "warn.worktree_clean.reason":
+    "Verified clean via read-only `git status --porcelain`. Direct quarantine is disabled because worktrees share metadata with the main `.git` repository.",
+  "warn.worktree_clean.safe":
+    "Review `git worktree list` and copy `git worktree remove` to detach it cleanly via Git.",
+  "warn.pkg_store.title": "Modern package store — use native dry-run / prune CLI",
+  "warn.pkg_store.reason":
+    "Stores managed by uv, pnpm, Cargo, Go, Playwright, or Homebrew rely on internal hardlinks, indexes, or read-only module trees.",
+  "warn.pkg_store.safe":
+    "Use the copy-only `--dry-run` and native `prune`/`clean` commands below instead of moving files directly.",
   "warn.vm.title": "Virtual disk image — do not delete manually",
   "warn.vm.reason":
     "This file holds the full disk of a virtual machine. Deleting it directly destroys the VM operating system and data.",
@@ -382,8 +457,32 @@ export const enUS = {
   "warn.backups.reason":
     "Contains backup snapshots or archives. Manual deletion can invalidate previous restore points.",
   "warn.backups.safe": "Adjust retention or remove old snapshots through the backup app itself.",
+  "warn.hf_hub.title": "Hugging Face Hub cache — never partially quarantine",
+  "warn.hf_hub.reason":
+    "Hugging Face stores model weights as content-addressed blobs linked by relative symlinks inside snapshots/. Moving individual subfolders or files into quarantine corrupts the cache layout.",
+  "warn.hf_hub.safe":
+    "Inspect and dry-run cleanup in Terminal with `hf cache ls` and `hf cache rm --dry-run`.",
+  "warn.ollama_override.title": "Ollama directory override detected (launchctl setenv)",
+  "warn.ollama_override.reason":
+    "Ollama GUI on macOS reads OLLAMA_MODELS from launchd (`launchctl setenv OLLAMA_MODELS <dir>`), not from shell rc files. Confirm with `launchctl getenv OLLAMA_MODELS` so Terminal `ollama rm` targets the same folder.",
+  "warn.ollama_override.safe":
+    "Inspect models with `ollama list` and remove manually with `ollama rm <model>`.",
+  "warn.ollama_gui.title": "macOS Ollama GUI note (launchctl setenv)",
+  "warn.ollama_gui.reason":
+    "If Ollama GUI uses a custom models directory on macOS, it applies that override via `launchctl setenv OLLAMA_MODELS <dir>`. Check the active directory before deleting models.",
+  "warn.ollama_gui.safe":
+    "Inspect models with `ollama list` and remove manually with `ollama rm <model>`.",
 
   // Backend classify HintKeys
+  "hint.ai_ollama":
+    "Inspect Ollama models with ollama list / ollama rm; check launchctl setenv OLLAMA_MODELS if Ollama GUI uses a custom directory",
+  "hint.ai_ollama_override":
+    "Custom OLLAMA_MODELS directory detected; check launchctl setenv OLLAMA_MODELS for Ollama GUI and manage models with ollama rm",
+  "hint.ai_huggingface":
+    "Inspect Hugging Face / MLX cache with hf cache ls; never partially quarantine inside hub (breaks blobs/symlinks)",
+  "hint.ai_lmstudio": "Inspect local models in LM Studio (read-only)",
+  "hint.ai_pytorch":
+    "Inspect local PyTorch/MLX caches (read-only; MLX models also share Hugging Face Hub)",
   "hint.gradle_wrapper": "Review downloaded Gradle versions",
   "hint.gradle_caches": "Inspect build and dependency caches",
   "hint.npm_npx": "Review npx package installs",
@@ -393,8 +492,42 @@ export const enUS = {
   "hint.pub_cache": "Inspect Dart packages",
   "hint.dart_server": "Inspect Dart analysis data",
   "hint.local_tools": "Inspect local tools and environments",
+  "hint.docker_disk":
+    "Inspect Docker images and build cache with docker system df; never delete Docker.raw manually",
+  "hint.orbstack_disk":
+    "OrbStack sparse virtual disk (data.img): apparent ~8 TB logical limit is not physical usage; inspect allocated blocks",
+  "hint.orbstack_mount":
+    "~/OrbStack is a 0-byte virtual mount (not local disk usage); actual usage lives in OrbStack data.img",
+  "hint.colima_disk":
+    "Colima/Lima VM disk (diffdisk): sparse images do not auto-shrink; prune inside the VM or recreate via colima delete",
+  "hint.lima_disk":
+    "Lima VM virtual disk (diffdisk): manage or delete the VM via limactl instead of removing disk files directly",
   "hint.virtual_disk": "Review images/cache in Docker",
-  "hint.simulators": "Review devices/runtimes in Xcode",
+  "hint.simulators": "Review unavailable Xcode simulator devices via xcrun simctl",
+  "hint.simulators_runtimes": "Review unused Xcode simulator runtimes via xcrun simctl",
+  "hint.xcode_derived_data":
+    "Xcode DerivedData build cache; inspect project sizes or clean via copy-only command",
+  "hint.pkg_uv": "uv Python package cache: inspect size and prune unreferenced entries with uv cache prune",
+  "hint.pkg_pnpm":
+    "pnpm global content-addressable store: prune unreferenced packages safely with pnpm store prune",
+  "hint.pkg_bun":
+    "Bun package cache: use bun pm cache prune --dry-run / --max-age; avoid bun pm cache rm (breaks <cache>/links/)",
+  "hint.pkg_cargo": "Rust Cargo cache (CARGO_HOME): inspect registry/git cache sizes before cleaning",
+  "hint.pkg_cargo_target":
+    "Rust Cargo build target/ directory: preview reclaimable artifacts with cargo clean --dry-run",
+  "hint.pkg_go_cache": "Go build cache (GOCACHE): preview cleanup with go clean -n -cache",
+  "hint.pkg_go_modcache":
+    "Go module cache (GOMODCACHE): read-only module tree; preview with go clean -n -modcache",
+  "hint.pkg_playwright":
+    "Playwright browser cache (ms-playwright): inspect installed browser revisions before removing",
+  "hint.pkg_homebrew":
+    "Homebrew download cache: preview removable downloads with brew cleanup --dry-run",
+  "hint.worktree_clean":
+    "Clean git worktree (verified via git status); inspect and remove via copy-only git worktree remove",
+  "hint.worktree_dirty":
+    "Dirty git worktree with uncommitted changes — protected read-only; never remove before committing or stashing",
+  "hint.worktree_unknown":
+    "Git worktree status could not be verified — protected read-only (fail-closed)",
   "hint.cache_artifacts": "Inspect cached packages and builds",
   "hint.developer_tools": "Review SDKs and build artifacts",
   "hint.applications": "Review apps you no longer use",
@@ -402,7 +535,54 @@ export const enUS = {
   "hint.possible_dump": "Check whether debugging still needs it",
   "hint.backups": "Review retention in the backup app",
   "hint.keep_protected": "Keep; not a cleanup candidate",
-  "hint.open_area": "Open this area to identify its contents"
+  "hint.open_area": "Open this area to identify its contents",
+
+  // History / Scan Diff
+  "history.aria": "Local scan history and before-vs-after comparison",
+  "history.title": "Scan History & Diff",
+  "history.subtitle":
+    "Last {max} completed scans saved locally in redacted JSON v1 (no cloud, no background daemon).",
+  "history.btnRefresh": "Refresh",
+  "history.btnClose": "Close",
+  "history.emptyTitle": "No saved scans yet.",
+  "history.emptySub":
+    "Run a full scan to save your first baseline locally. After cleaning via Quarantine or guided commands, run another scan to confirm reclaimed space.",
+  "history.btnStartScan": "Start first scan",
+  "history.singleTitle": "1 scan saved — run one more to compare.",
+  "history.singleSub":
+    "After moving items to Quarantine or running guided commands, start a new scan to see which folders grew or shrank.",
+  "history.singleMeta": "Saved {when} · {free} free · {count} area(s)",
+  "history.btnNewScan": "Run new scan",
+  "history.beforeLabel": "Before",
+  "history.afterLabel": "After",
+  "history.optionLabel": "{when} · {free} free · {count} items",
+  "history.sameScanWarn": "Select two different scans to compare space changes.",
+  "history.loading": "Comparing snapshots…",
+  "history.cardVolumeFree": "Volume free space Δ",
+  "history.cardVolumeSub": "{before} → {after}",
+  "history.cardMeasured": "Measured areas Δ",
+  "history.cardMeasuredSub": "{before} → {after}",
+  "history.cardQuarantine": "Quarantine Δ",
+  "history.cardQuarantineSub": "{before} → {after}",
+  "history.filterAria": "Filter diff items by change type",
+  "history.filterChanged": "Changed ({count})",
+  "history.filterShrank": "Shrank ({count})",
+  "history.filterGrew": "Grew ({count})",
+  "history.filterAddedRemoved": "Added / Removed ({count})",
+  "history.filterAll": "All ({count})",
+  "history.colPath": "Path",
+  "history.colBefore": "Before",
+  "history.colAfter": "After",
+  "history.colDelta": "Delta",
+  "history.noDiffItems": "No size differences detected between these two scans.",
+  "history.noFilterMatches": "No items match this filter.",
+  "history.statusShrank": "shrank",
+  "history.statusGrew": "grew",
+  "history.statusAdded": "added",
+  "history.statusRemoved": "removed",
+  "history.statusUnchanged": "unchanged",
+  "history.statusUnmeasured": "unmeasured",
+  "history.sourceDumps": ".hprof dump"
 } as const;
 
 export type MessageKey = keyof typeof enUS;

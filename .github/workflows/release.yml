@@ -103,6 +103,8 @@ jobs:
     if: needs.resolve-release.outputs.should_release == 'true'
     runs-on: macos-15
     timeout-minutes: 25
+    outputs:
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -142,8 +144,10 @@ jobs:
           test -d build/bin/DiskLedger.app
 
       - name: Package release archive and checksums
+        id: package
         env:
           RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.resolve-release.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist-release
@@ -151,6 +155,10 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent build/bin/DiskLedger.app "dist-release/${ARCHIVE}"
           (cd dist-release && shasum -a 256 "${ARCHIVE}" > SHA256SUMS.txt)
           cat dist-release/SHA256SUMS.txt
+          if [[ "$RELEASE_TAG" != *-* ]]; then
+            ARCHIVE_SHA256="$(node scripts/homebrew-cask.mjs sha256 --version "$RELEASE_VERSION" --checksums dist-release/SHA256SUMS.txt)"
+            echo "archive_sha256=${ARCHIVE_SHA256}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create annotated SemVer tag on main
         if: needs.resolve-release.outputs.create_tag == 'true'
@@ -180,7 +188,14 @@ jobs:
           {
             printf '## DiskLedger %s (macOS Universal)\n\n' "$RELEASE_TAG"
             cat "$CHANGELOG_SECTION"
-            printf '\n### Installation\n'
+            printf '\n### Installation\n\n'
+            if [[ "$RELEASE_TAG" != *-* ]]; then
+              printf '#### Homebrew Cask (Recommended)\n'
+              printf '```bash\nbrew install --cask chrystiamjr/tap/diskledger\n```\n'
+              printf 'On first launch, clear the macOS quarantine attribute (until Apple Developer notarization is enabled):\n'
+              printf '```bash\nxattr -dr com.apple.quarantine /Applications/DiskLedger.app\n```\n\n'
+            fi
+            printf '#### Manual Download\n'
             printf '1. Download `DiskLedger-%s-macos-universal.zip` and unzip it.\n' "$RELEASE_TAG"
             printf '2. Drag `DiskLedger.app` to `/Applications`.\n'
             printf '3. Clear the macOS quarantine attribute on first launch:\n'
@@ -216,3 +231,66 @@ jobs:
           else
             echo "control-room already has newer commits; skipping automatic fast-forward."
           fi
+
+  update-homebrew-tap:
+    name: Update Homebrew Tap Cask
+    needs: [resolve-release, release-macos]
+    if: needs.resolve-release.outputs.should_release == 'true' && !contains(needs.resolve-release.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Verify HOMEBREW_TAP_TOKEN secret is configured
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "::error::Missing required repository secret HOMEBREW_TAP_TOKEN."
+            echo "Create a fine-grained PAT with Contents (Read and write) on chrystiamjr/homebrew-tap and save it as HOMEBREW_TAP_TOKEN in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Checkout DiskLedger
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Checkout chrystiamjr/homebrew-tap
+        uses: actions/checkout@v4
+        with:
+          repository: chrystiamjr/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Render and verify Casks/diskledger.rb
+        env:
+          RELEASE_VERSION: ${{ needs.resolve-release.outputs.version }}
+          ARCHIVE_SHA256: ${{ needs.release-macos.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          node scripts/homebrew-cask.mjs render \
+            --version "$RELEASE_VERSION" \
+            --sha256 "$ARCHIVE_SHA256" \
+            --out homebrew-tap/Casks/diskledger.rb
+          ruby -c homebrew-tap/Casks/diskledger.rb
+
+      - name: Commit and push updated cask to chrystiamjr/homebrew-tap
+        working-directory: homebrew-tap
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/diskledger.rb
+          if git diff --cached --quiet; then
+            echo "Casks/diskledger.rb is already up to date for ${RELEASE_TAG}."
+            exit 0
+          fi
+          git commit -m "chore(cask): update diskledger to ${RELEASE_TAG}"
+          git push origin HEAD

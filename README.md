@@ -6,9 +6,33 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
 
 ## Download & Install (macOS)
 
+### Homebrew Cask (Recommended)
+
+Install from the official tap (downloads the universal GitHub Release archive with SHA-256 verification):
+
+```bash
+brew install --cask chrystiamjr/tap/diskledger
+```
+
+*(If Homebrew 7+ prompts to trust third-party taps, run `brew trust chrystiamjr/tap` first.)*
+
+To update later:
+
+```bash
+brew upgrade --cask diskledger
+```
+
+Because community releases are not Apple Developer notarized yet, clear the macOS quarantine attribute on first launch:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/DiskLedger.app
+```
+
+### Manual Download
+
 1. Download the latest `DiskLedger-v*-macos-universal.zip` from **[GitHub Releases](https://github.com/chrystiamjr/DiskLedger/releases/latest)**.
 2. Unzip the archive and drag `DiskLedger.app` into `/Applications`.
-3. Because community releases are not Apple Developer notarized yet, clear the macOS quarantine attribute on first launch:
+3. Clear the macOS quarantine attribute on first launch:
    ```bash
    xattr -dr com.apple.quarantine /Applications/DiskLedger.app
    ```
@@ -16,7 +40,10 @@ Native macOS desktop application built with Go, Wails v2, and Svelte 5 for safe 
    ```bash
    shasum -a 256 -c SHA256SUMS.txt
    ```
-5. *(Optional)* To measure macOS TCC-protected directories (such as `~/Library/Mail` or `~/Library/Safari`), grant **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access**.
+
+### Optional macOS Permissions
+
+- To measure macOS TCC-protected directories (such as `~/Library/Mail` or `~/Library/Safari`), grant **Full Disk Access** to `DiskLedger.app` in **System Settings → Privacy & Security → Full Disk Access**.
 
 ## Highlights
 
